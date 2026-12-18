@@ -135,7 +135,11 @@ fn on_menu(app: &AppHandle, id: &str) {
                 let _ = app.emit(EVENT_HISTORY_CHANGED, ());
             }
         }
-        MENU_SETTINGS => settings_window::show(app),
+        MENU_SETTINGS => {
+            // Create the window off the main thread (see commands::open_settings).
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { settings_window::show(&app) });
+        }
         MENU_QUIT => app.exit(0),
         other => {
             if let Some(t) = other

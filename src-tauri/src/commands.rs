@@ -240,8 +240,10 @@ pub fn get_app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// Must be async: creating a window inside a synchronous command blocks the
+/// main thread on Windows (WebView2), which left the window white.
 #[tauri::command]
-pub fn open_settings(app: AppHandle) {
+pub async fn open_settings(app: AppHandle) {
     popup::hide(&app);
     settings_window::show(&app);
 }
