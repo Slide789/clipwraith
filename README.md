@@ -8,26 +8,30 @@
 
 ---
 
-Clipwraith keeps a searchable history of what you copy and pastes it back with
-one keystroke. Passwords, API keys, tokens and other secrets are recognised,
-kept out of storage and wiped from the clipboard after a while, without ever
-blocking normal copy and paste.
+Clipwraith keeps a searchable history of what you copy (text, links, images
+and files) and pastes it back with one keystroke. Passwords, API keys, tokens
+and other secrets are recognised, never stored and wiped from the clipboard
+after a while, without ever blocking normal copy and paste.
 
-> **Status: early development (Milestone 2 of 4).** Text history, popup,
-> search, paste and secret protection work. The history is kept in memory
-> only and is gone when you quit; encrypted storage comes in Milestone 3.
+<p align="center">
+  <img src="docs/screenshots/popup.png" width="380" alt="Clipwraith popup with a masked GitHub token, an image, a pinned command, files and a link">
+  <img src="docs/screenshots/secret-reveal.png" width="380" alt="Holding Space reveals the masked secret">
+</p>
+
+> **Status: pre-release (all four milestones implemented).** Feedback from
+> real Windows use is still being collected.
 
 ## Features
 
-Available now:
-
-- Clipboard monitoring through `AddClipboardFormatListener` (no polling), text only
-- History of the last 200 entries in memory, duplicates move to the top
-- Source app per entry (process name)
-- Popup with **Ctrl+Shift+V** at the mouse cursor, fuzzy search, filters for text and links
-- Fully keyboard driven: Enter pastes into the app you came from
-- Tray icon with menu
-- **Secret protection:**
+- **History** of text, links, images and files, watched through
+  `AddClipboardFormatListener` (no polling), with the source app of each entry
+- **Popup** with **Ctrl+Shift+V** (configurable) at the mouse cursor or centred,
+  fuzzy search, filters (*Alle, Text, Bilder, Links, Dateien, Angeheftet*),
+  fully keyboard driven; Enter pastes into the app you came from
+- **Pinning**: pinned entries survive limits, retention and "clear history"
+- **Encrypted storage**: the history survives restarts in an encrypted SQLite
+  database whose key is protected by Windows DPAPI (bound to your Windows account)
+- **Secret protection**
   - Detection in three stages: known formats (GitHub, AWS, Stripe, Slack,
     Anthropic/OpenAI and other API keys, JWTs, private keys, connection strings
     with passwords, `password = …` assignments), checksums (credit cards with
@@ -39,20 +43,22 @@ Available now:
   - Notification with **Behalten** (keep) and **Kein Secret** (not a secret)
   - Content that password managers mark as private is treated as a secret;
     content marked "exclude from monitoring" is ignored completely
-  - Secrets pasted from the history are marked so Win+V and cloud clipboard skip them
-- Excluded apps whose copies are ignored, incognito mode that pauses recording
+- **Transforms**: paste as formatted JSON, Base64 encoded/decoded, upper/lower case or trimmed
+- **Link cleaning**: tracking parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed on copy
+- Excluded apps, incognito mode, autostart, retention (1–90 days or forever), size limits
+- Settings window: Allgemein, Hotkeys, Secrets, Ausgeschlossene Apps, Speicher, Über
 
-Planned:
-
-- Encrypted SQLite history protected by Windows DPAPI
-- Images, files, pinning, settings window
-- Transformations, link cleaning, autostart, retention rules
+<p align="center">
+  <img src="docs/screenshots/settings-secrets.png" width="720" alt="Settings window, Secrets page">
+</p>
 
 ## Installation
 
-There are no releases yet. Development builds (MSI and NSIS installer) are
-attached to each successful [CI run](https://github.com/Slide789/clipwraith/actions/workflows/ci.yml)
-as the artifact `clipwraith-windows-<commit>`.
+Download the MSI or the setup `.exe` (NSIS, installs per user without admin
+rights) from the [releases](https://github.com/Slide789/clipwraith/releases).
+Development builds of every commit are attached to each successful
+[CI run](https://github.com/Slide789/clipwraith/actions/workflows/ci.yml) as the
+artifact `clipwraith-windows-<commit>`.
 
 Requires Windows 10 or 11 (64-bit) with the WebView2 runtime, which ships with
 Windows 11 and is installed automatically if missing.
@@ -61,14 +67,20 @@ Windows 11 and is installed automatically if missing.
 
 | Key | Action |
 |---|---|
-| Ctrl+Shift+V | Open or close the popup |
+| Ctrl+Shift+V | Open or close the popup (change it in Settings › Hotkeys) |
 | ↑ / ↓, Page Up / Page Down | Move the selection |
 | Enter | Paste into the previous app |
-| Shift+Enter | Paste as plain text |
+| Shift+Enter | Paste as plain text (files: their paths) |
 | 1 – 9 | Paste entry 1 – 9 (while the search box is empty) |
+| Ctrl+P | Pin or unpin |
 | Del | Delete the selected entry |
 | Ctrl+Tab | Next filter |
 | Ctrl+E | Exclude the source app of the selected entry |
+| Alt+J | Paste as formatted JSON |
+| Alt+B / Alt+Shift+B | Paste Base64 encoded / decoded |
+| Alt+U / Alt+L | Paste in upper / lower case |
+| Alt+T | Paste with whitespace trimmed |
+| Ctrl+, | Settings |
 | Esc | Close |
 
 On a secret:
@@ -79,46 +91,35 @@ On a secret:
 | Ctrl+B | Keep (no automatic wipe) |
 | Ctrl+K | Not a secret |
 
-Settings that have no window yet (Milestone 3) live in
-`%APPDATA%\io.github.slide789.clipwraith\settings.json`. The tray menu opens
-the file; changes apply within a second:
-
-```json
-{
-  "detectSecrets": true,
-  "secretTimeout": "2m",
-  "removeFromWindowsHistory": true,
-  "notifyOnSecret": true,
-  "incognito": false,
-  "excludedApps": ["KeePassXC.exe"]
-}
-```
-
-`secretTimeout` is one of `"30s"`, `"2m"`, `"5m"`, `"never"`.
+The tray menu has incognito mode, the secret timeout, notifications, "clear
+history" (pinned entries stay) and the settings window. Settings are stored in
+`%APPDATA%\io.github.slide789.clipwraith\settings.json`.
 
 ## What Clipwraith never stores
 
-- **Anything on disk, yet.** The history is kept in memory only. The only file
-  is `settings.json`, which never contains clipboard content.
 - **Secrets, ever.** Detected secrets are kept in RAM only, shown masked, never
   written to disk, never logged and never added to the search index. When they
-  expire or are deleted, their memory is overwritten.
+  expire or are deleted, their memory is overwritten. The database refuses them.
+- **Anything unencrypted.** The history database
+  (`%LOCALAPPDATA%\io.github.slide789.clipwraith\history.db`) encrypts every
+  entry's content, source app and image with XChaCha20-Poly1305. Only id, type,
+  time and the pin flag are stored in plain form. The key is random and protected
+  with Windows DPAPI, so another Windows account or another PC cannot read it.
+  Deleted rows are overwritten (`secure_delete`). Saving can be switched off.
+- **"Kein Secret" texts.** Only a keyed hash (HMAC-SHA-256) is kept.
 - **Content that password managers exclude from monitoring** (`ExcludeClipboardContentFromMonitorProcessing`).
 - **Copies from excluded apps and anything copied in incognito mode.**
-- **Very large copies** (over 1 MB of text) are skipped instead of recorded.
+- **Very large copies** (over the size limits) are skipped instead of recorded.
 - **Nothing leaves your PC.** Clipwraith makes no network connections and has no telemetry.
-
-"Kein Secret" remembers a keyed hash of the text (random key per app start,
-RAM only), not the text itself, until the app quits.
 
 ## Development
 
 Stack: [Tauri 2](https://tauri.app) (Rust) with a Svelte 5 + TypeScript frontend.
 
 ```
-crates/clipwraith-core   platform-independent logic (history, search, secret detection), unit tested on any OS
+crates/clipwraith-core   platform-independent logic (history, search, secrets, storage, images, transforms), unit tested on any OS
 src-tauri                Tauri app; Windows code lives behind #[cfg(windows)]
-src                      Svelte frontend (popup)
+src                      Svelte frontend (popup and settings window)
 docs                     design spec, brand assets, mockups, test guides (docs/testing)
 ```
 

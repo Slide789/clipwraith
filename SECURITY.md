@@ -22,7 +22,9 @@ You will get an answer within a week.
 These are treated as security bugs if broken:
 
 - Clipwraith makes **no network connections** and sends no telemetry.
-- Content marked by password managers (`ExcludeClipboardContentFromMonitorProcessing`,
-  `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`) is never recorded.
-- Detected secrets are never written to disk, logs or the search index
-  (secret detection arrives in Milestone 2).
+- Content marked `ExcludeClipboardContentFromMonitorProcessing` is never recorded;
+  content marked `CanIncludeInClipboardHistory = 0` or `CanUploadToCloudClipboard = 0`
+  is treated as a secret.
+- Detected secrets are never written to disk, logs or the search index.
+- The stored history is encrypted (XChaCha20-Poly1305) with a key protected by
+  Windows DPAPI; no clipboard content is stored in plain form.

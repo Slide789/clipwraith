@@ -144,7 +144,7 @@ Both fonts ship with Windows 11, nothing is bundled. Text in rows is one line wi
 
 - Icon: logo silhouette in accent. Incognito: dashed outline, 75 % opacity.
 - Menu: Historie öffnen (Strg+⇧+V) · Inkognito-Modus (toggle) · Historie leeren… · Einstellungen · separator · Beenden.
-- Milestone 2 menu (no settings window yet): Historie öffnen · Inkognito-Modus · — · Secrets löschen nach ▸ (30 Sekunden, 2 Minuten, 5 Minuten, Nie) · Benachrichtigung bei Secrets · — · Historie leeren… · Einstellungsdatei öffnen… · — · Beenden.
+- Implemented menu: Historie öffnen (current hotkey) · Inkognito-Modus · — · Secrets löschen nach ▸ (30 Sekunden, 2 Minuten, 5 Minuten, Nie) · Benachrichtigung bei Secrets · — · Historie leeren… (pinned entries stay) · Einstellungen… · — · Beenden.
 - Popup in incognito: dashed banner "Inkognito – Aufzeichnung pausiert" with a **Fortsetzen** button above the search box.
 
 ### 6.5 Settings window
@@ -153,6 +153,8 @@ Both fonts ship with Windows 11, nothing is bundled. Text in rows is one line wi
 - Sidebar 190 px: Allgemein, Hotkeys, Secrets, Ausgeschlossene Apps, Speicher, Über. Active item: `surface-hover` + 3 px accent bar.
 - Content: page heading, then stacked setting cards (label, optional caption, control on the right).
 - Controls: toggle (40 × 20, pill), segmented control (e.g. *30 s · 2 min · 5 min · Nie*), secondary button, list with add/remove for excluded apps.
+- Implemented with the system title bar and the solid window surface (no Acrylic), because setting cards need stable contrast. Changes apply immediately (no Save button). Hotkey page: recorder ("Ändern", then press the keys) plus a reference list of all popup keys.
+- Image rows show a 28 px thumbnail (cover, 1 px window border) instead of the app badge. Pinned rows show a pin icon in accent before the digit. The footer ends with a gear button that opens the settings (Ctrl+,).
 
 ## 7. Logo and app icon
 
