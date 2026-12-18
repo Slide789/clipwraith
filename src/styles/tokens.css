@@ -1,0 +1,79 @@
+/* Design tokens from docs/DESIGN.md (direction F, "Acrylic glass"). */
+:root {
+  color-scheme: dark;
+
+  --cw-surface-window: rgba(28, 30, 38, 0.58);
+  --cw-surface-window-solid: #1b1c21;
+  --cw-surface-flyout: rgba(32, 34, 42, 0.62);
+  --cw-surface-card: rgba(255, 255, 255, 0.05);
+  --cw-surface-nav: rgba(0, 0, 0, 0.18);
+  --cw-surface-input: #24262d;
+  --cw-surface-hover: #26282f;
+  --cw-surface-button: #2a2c33;
+  --cw-border-window: rgba(255, 255, 255, 0.1);
+  --cw-border-control: #34363f;
+  --cw-border-chip: #3a3c45;
+  --cw-text-primary: #ecedf1;
+  --cw-text-secondary: #c3c5cd;
+  --cw-text-muted: #a3a6b0;
+  --cw-text-subtle: #9497a2;
+  --cw-accent: #7fe7e0;
+  --cw-accent-soft: #7fe7e026;
+  --cw-accent-row: #7fe7e01f;
+  --cw-on-accent: #0f1013;
+  --cw-secret: #f5b544;
+  --cw-secret-bg: #2a2419;
+  --cw-secret-icon-bg: #3a2f1a;
+  --cw-secret-track: #4a3d22;
+  --cw-secret-meta: #c9b48a;
+  --cw-secret-revealed: #ffe2a8;
+  --cw-expired-text: #8d909b;
+  --cw-expired-border: #4a4c55;
+  --cw-danger: #ff7a7a;
+  --cw-badge-text: #101114;
+
+  --cw-radius-window: 12px;
+  --cw-radius-control: 7px;
+  --cw-radius-pill: 999px;
+  --cw-shadow-window: 0 16px 48px rgba(0, 0, 0, 0.45);
+
+  --cw-font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --cw-font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --cw-font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+
+  --cw-motion-fast: 120ms;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not(.theme-dark) {
+    color-scheme: light;
+    --cw-surface-window: rgba(251, 251, 252, 0.72);
+    --cw-surface-window-solid: #fbfbfc;
+    --cw-surface-flyout: #ffffff;
+    --cw-surface-card: #f3f4f7;
+    --cw-surface-nav: #f3f4f6;
+    --cw-surface-input: #ffffff;
+    --cw-surface-hover: #eaedf1;
+    --cw-surface-button: #f1f2f5;
+    --cw-border-window: #dadde3;
+    --cw-border-control: #cdd1d8;
+    --cw-border-chip: #c9cdd4;
+    --cw-text-primary: #1a1b1f;
+    --cw-text-secondary: #3a3d45;
+    --cw-text-muted: #5a5e69;
+    --cw-text-subtle: #5f636e;
+    --cw-accent: #087f79;
+    --cw-accent-soft: #087f7926;
+    --cw-accent-row: #087f791f;
+    --cw-on-accent: #ffffff;
+    --cw-secret: #8f5a00;
+    --cw-secret-bg: #fff4dc;
+    --cw-secret-icon-bg: #fce7b8;
+    --cw-secret-track: #f2d9a6;
+    --cw-secret-meta: #7a5a1e;
+    --cw-secret-revealed: #6b4500;
+    --cw-expired-text: #6a6e78;
+    --cw-expired-border: #b8bcc4;
+    --cw-shadow-window: 0 16px 48px rgba(30, 40, 60, 0.14);
+  }
+}
