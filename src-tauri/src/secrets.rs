@@ -317,8 +317,7 @@ pub fn apply_settings_change(app: &AppHandle, old: &Settings) {
     }
     if new.save_history != old.save_history {
         if new.save_history {
-            storage::open(app);
-            storage::sync_all(app);
+            storage::open_and_save_current(app);
         } else {
             storage::disable(app);
         }

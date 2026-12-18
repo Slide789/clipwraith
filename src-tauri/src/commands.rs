@@ -265,7 +265,7 @@ pub fn delete_stored_history(app: AppHandle, state: State<'_, AppState>) -> bool
     }
     storage::disable(&app);
     if state.settings().save_history {
-        storage::open(&app);
+        storage::open_and_save_current(&app);
     }
     let _ = app.emit(EVENT_HISTORY_CHANGED, ());
     true

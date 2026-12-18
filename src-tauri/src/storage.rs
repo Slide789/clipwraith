@@ -47,9 +47,20 @@ fn move_aside(db: &Path) {
     eprintln!("moved unreadable history to {}", target.display());
 }
 
-/// Opens (or creates) the database and loads the history into memory.
-/// Does nothing when saving is switched off.
+/// Opens (or creates) the database and loads the history into memory
+/// (at start). Does nothing when saving is switched off.
 pub fn open(app: &AppHandle) {
+    open_inner(app, true);
+}
+
+/// Opens the database while the app runs (saving switched on again) and
+/// writes the current history into it instead of loading.
+pub fn open_and_save_current(app: &AppHandle) {
+    open_inner(app, false);
+    sync_all(app);
+}
+
+fn open_inner(app: &AppHandle, load: bool) {
     let state = app.state::<AppState>();
     if !state.settings().save_history {
         return;
@@ -83,6 +94,10 @@ pub fn open(app: &AppHandle) {
             }
         }
     };
+    if !load {
+        *state.store() = Some(store);
+        return;
+    }
     match store.load() {
         Ok((entries, broken)) => {
             if broken > 0 {
