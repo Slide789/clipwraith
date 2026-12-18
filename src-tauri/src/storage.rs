@@ -1,0 +1,197 @@
+//! Encrypted history on disk (Milestone 3). The database key is random,
+//! protected with Windows DPAPI and stored next to the database in
+//! `%LOCALAPPDATA%\io.github.slide789.clipwraith`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use clipwraith_core::crypto::{KEY_LEN, generate_key};
+use clipwraith_core::{Store, StoreError};
+use tauri::{AppHandle, Manager};
+use zeroize::Zeroizing;
+
+use crate::platform;
+use crate::state::{AppState, now_ms};
+
+const DB_FILE: &str = "history.db";
+const KEY_FILE: &str = "history.key";
+
+pub fn data_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_local_data_dir().ok()
+}
+
+fn load_or_create_key(path: &Path) -> Result<(Zeroizing<[u8; KEY_LEN]>, bool), String> {
+    if let Ok(blob) = fs::read(path) {
+        match platform::unprotect(&blob) {
+            Ok(plain) if plain.len() == KEY_LEN => {
+                let mut key = Zeroizing::new([0u8; KEY_LEN]);
+                key.copy_from_slice(&plain);
+                return Ok((key, false));
+            }
+            _ => eprintln!("history key cannot be unlocked for this Windows user; creating a new one"),
+        }
+    }
+    let key = generate_key()?;
+    let blob = platform::protect(&*key)?;
+    fs::write(path, blob).map_err(|e| e.to_string())?;
+    Ok((key, true))
+}
+
+/// Moves an unreadable database aside instead of deleting it.
+fn move_aside(db: &Path) {
+    let target = db.with_file_name(format!("history-unreadable-{}.db", now_ms()));
+    let _ = fs::rename(db, &target);
+    for ext in ["db-wal", "db-shm"] {
+        let _ = fs::remove_file(db.with_extension(ext));
+    }
+    eprintln!("moved unreadable history to {}", target.display());
+}
+
+/// Opens (or creates) the database and loads the history into memory.
+/// Does nothing when saving is switched off.
+pub fn open(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.settings().save_history {
+        return;
+    }
+    let Some(dir) = data_dir(app) else { return };
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("cannot create data folder: {e}");
+        return;
+    }
+    let db_path = dir.join(DB_FILE);
+    let (key, new_key) = match load_or_create_key(&dir.join(KEY_FILE)) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("history key unavailable, history stays in memory: {e}");
+            return;
+        }
+    };
+    if new_key && db_path.exists() {
+        move_aside(&db_path);
+    }
+    let store = match Store::open(&db_path, &key) {
+        Ok(s) => s,
+        Err(StoreError::WrongKey) | Err(StoreError::Other(_)) => {
+            move_aside(&db_path);
+            match Store::open(&db_path, &key) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("history database unavailable: {e}");
+                    return;
+                }
+            }
+        }
+    };
+    match store.load() {
+        Ok((entries, broken)) => {
+            if broken > 0 {
+                eprintln!("{broken} history entries could not be read and were skipped");
+            }
+            let mut history = state.history();
+            history.restore(entries);
+            let evicted = history.take_evicted();
+            drop(history);
+            let _ = store.delete(&evicted);
+        }
+        Err(e) => eprintln!("history could not be loaded: {e}"),
+    }
+    *state.store() = Some(store);
+}
+
+/// Switches saving off: deletes the database and the key.
+pub fn disable(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Some(store) = state.store().take() {
+        let _ = store.wipe_all();
+    }
+    if let Some(dir) = data_dir(app) {
+        let db = dir.join(DB_FILE);
+        let _ = fs::remove_file(&db);
+        for ext in ["db-wal", "db-shm"] {
+            let _ = fs::remove_file(db.with_extension(ext));
+        }
+        let _ = fs::remove_file(dir.join(KEY_FILE));
+    }
+}
+
+/// Saves the entry (if it exists and is no secret) and removes entries the
+/// size limit dropped.
+pub fn persist(app: &AppHandle, id: u64) {
+    let state = app.state::<AppState>();
+    let (entry, evicted) = {
+        let mut history = state.history();
+        let entry = history.get(id).filter(|e| !e.is_secret()).cloned();
+        (entry, history.take_evicted())
+    };
+    let store = state.store();
+    let Some(store) = store.as_ref() else { return };
+    if let Some(entry) = entry {
+        if let Err(e) = store.save(&entry) {
+            eprintln!("could not save entry: {e}");
+        }
+    } else {
+        // A secret or a removed entry must not stay on disk.
+        let _ = store.delete(&[id]);
+    }
+    if !evicted.is_empty() {
+        let _ = store.delete(&evicted);
+    }
+}
+
+pub fn delete(app: &AppHandle, ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Some(store) = app.state::<AppState>().store().as_ref() {
+        let _ = store.delete(ids);
+    }
+}
+
+pub fn clear_unpinned(app: &AppHandle) {
+    if let Some(store) = app.state::<AppState>().store().as_ref() {
+        let _ = store.clear_unpinned();
+    }
+}
+
+/// Saves every non-secret entry again (after a limit change, for example).
+pub fn sync_all(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (entries, evicted): (Vec<_>, Vec<_>) = {
+        let mut history = state.history();
+        (
+            history.iter().filter(|e| !e.is_secret()).cloned().collect(),
+            history.take_evicted(),
+        )
+    };
+    if let Some(store) = state.store().as_ref() {
+        let _ = store.delete(&evicted);
+        for e in &entries {
+            let _ = store.save(e);
+        }
+    }
+}
+
+pub fn is_not_secret(app: &AppHandle, text: &str) -> bool {
+    let state = app.state::<AppState>();
+    if state.not_secret().contains(text) {
+        return true;
+    }
+    state
+        .store()
+        .as_ref()
+        .is_some_and(|s| s.is_not_secret(text).unwrap_or(false))
+}
+
+pub fn add_not_secret(app: &AppHandle, text: &str) {
+    let state = app.state::<AppState>();
+    state.not_secret().insert(text);
+    if let Some(store) = state.store().as_ref() {
+        let _ = store.add_not_secret(text);
+    }
+}
+
+/// Database location for the "Speicher" settings page.
+pub fn db_path(app: &AppHandle) -> Option<PathBuf> {
+    data_dir(app).map(|d| d.join(DB_FILE))
+}

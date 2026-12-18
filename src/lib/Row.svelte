@@ -44,7 +44,14 @@
   const meta = $derived(
     secret
       ? [secretMeta(secret, now), app].filter(Boolean).join(' · ')
-      : [typeLabel(entry), app, relativeTime(entry.copiedAtMs, now)].filter(Boolean).join(' · '),
+      : [
+          entry.pinned ? 'Angeheftet' : null,
+          typeLabel(entry),
+          app,
+          relativeTime(entry.copiedAtMs, now),
+        ]
+          .filter(Boolean)
+          .join(' · '),
   );
   const mono = $derived(entry.looksLikeCode || entry.kind === 'link');
   const fraction = $derived(
@@ -110,6 +117,8 @@
         <GhostMark size={16} />
       {/if}
     </span>
+  {:else if entry.thumbnail}
+    <img class="thumb" src={entry.thumbnail} alt="" />
   {:else}
     <span class="badge" style:background={badgeColor(app)} aria-hidden="true">
       {badgeInitial(app)}
@@ -133,8 +142,15 @@
         stroke-dashoffset={RING_C * (1 - fraction)}
       />
     </svg>
-  {:else if index < 9 && !secret?.wiped}
-    <span class="digit mono" aria-hidden="true">{index + 1}</span>
+  {:else}
+    {#if entry.pinned}
+      <svg class="pin" width="14" height="14" viewBox="0 0 24 24" aria-label="Angeheftet">
+        <path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z" />
+      </svg>
+    {/if}
+    {#if index < 9 && !secret?.wiped}
+      <span class="digit mono" aria-hidden="true">{index + 1}</span>
+    {/if}
   {/if}
 </div>
 
@@ -182,6 +198,20 @@
       transform: none;
       filter: none;
     }
+  }
+  .thumb {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: var(--cw-radius-control);
+    object-fit: cover;
+    background: var(--cw-surface-card);
+    border: 1px solid var(--cw-border-window);
+  }
+  .pin {
+    flex: none;
+    fill: var(--cw-accent);
+    opacity: 0.85;
   }
   .badge,
   .secret-icon {

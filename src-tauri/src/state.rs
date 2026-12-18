@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clipwraith_core::{History, HistoryConfig, NotSecretList, Settings};
+use clipwraith_core::{History, HistoryConfig, NotSecretList, Settings, Store};
 
 /// Shared application state.
 pub struct AppState {
@@ -16,6 +16,8 @@ pub struct AppState {
     /// Window that had the focus before the popup opened (raw HWND on
     /// Windows). Enter pastes into it.
     previous_window: Mutex<Option<isize>>,
+    /// Encrypted database; `None` while saving is off or unavailable.
+    store: Mutex<Option<Store>>,
 }
 
 #[derive(Default)]
@@ -38,6 +40,7 @@ impl AppState {
             not_secret: Mutex::new(NotSecretList::new()),
             settings_file: Mutex::new(SettingsFile::default()),
             previous_window: Mutex::new(None),
+            store: Mutex::new(None),
         }
     }
 
@@ -55,6 +58,10 @@ impl AppState {
 
     pub fn settings_file(&self) -> MutexGuard<'_, SettingsFile> {
         lock(&self.settings_file)
+    }
+
+    pub fn store(&self) -> MutexGuard<'_, Option<Store>> {
+        lock(&self.store)
     }
 
     pub fn previous_window(&self) -> Option<isize> {

@@ -378,15 +378,23 @@ impl History {
             .any(|s| s.expires_at_ms.is_some() || s.wiped_at_ms.is_some())
     }
 
-    /// Removes all entries copied from `app` (case-insensitive).
-    pub fn remove_from_app(&mut self, app: &str) -> usize {
-        let before = self.entries.len();
+    /// Removes all entries copied from `app` (case-insensitive, with or
+    /// without `.exe`). Returns the removed ids.
+    pub fn remove_from_app(&mut self, app: &str) -> Vec<u64> {
+        let strip = |s: &str| {
+            let l = s.trim().to_lowercase();
+            l.strip_suffix(".exe").unwrap_or(&l).to_string()
+        };
+        let target = strip(app);
+        let mut removed = Vec::new();
         self.entries.retain(|e| {
-            !e.source_app
-                .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(app))
+            let hit = e.source_app.as_deref().is_some_and(|a| strip(a) == target);
+            if hit {
+                removed.push(e.id);
+            }
+            !hit
         });
-        before - self.entries.len()
+        removed
     }
 
     fn get_mut(&mut self, id: u64) -> Option<&mut Entry> {
@@ -713,7 +721,7 @@ mod tests {
         h.push("a".into(), Some("KeePassXC.exe".into()), 1);
         h.push("b".into(), Some("Code.exe".into()), 2);
         h.push("c".into(), Some("keepassxc.exe".into()), 3);
-        assert_eq!(h.remove_from_app("KEEPASSXC.EXE"), 2);
+        assert_eq!(h.remove_from_app("KEEPASSXC"), vec![3, 1]);
         assert_eq!(titles(&h), ["b"]);
     }
 

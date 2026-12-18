@@ -61,11 +61,17 @@ export function badgeInitial(name: string | null): string {
 
 /** Type label for the meta line. */
 export function typeLabel(entry: {
-  kind: 'text' | 'link';
+  kind: 'text' | 'link' | 'image' | 'files';
   looksLikeCode: boolean;
   lineCount: number;
+  fileCount?: number;
 }): string {
   if (entry.kind === 'link') return 'Link';
+  if (entry.kind === 'image') return 'Bild';
+  if (entry.kind === 'files') {
+    const n = entry.fileCount ?? 1;
+    return n === 1 ? 'Datei' : `${n} Dateien`;
+  }
   const base = entry.looksLikeCode ? 'Code' : 'Text';
   return entry.lineCount > 1 ? `${base}, ${entry.lineCount} Zeilen` : base;
 }
@@ -98,4 +104,54 @@ export function secretMeta(
   if (secret.kept) return `${secret.label} · behalten`;
   if (secret.expiresAtMs === null) return `${secret.label} · wird nie gespeichert`;
   return `${secret.label} · löscht in ${countdown(secret.expiresAtMs, nowMs)}`;
+}
+
+/** "ctrl+shift+v" -> "Strg+Umschalt+V" (same as the Rust side). */
+export function displayHotkey(hotkey: string): string {
+  const names: Record<string, string> = {
+    ctrl: 'Strg',
+    control: 'Strg',
+    commandorcontrol: 'Strg',
+    cmdorctrl: 'Strg',
+    shift: 'Umschalt',
+    alt: 'Alt',
+    option: 'Alt',
+    super: 'Win',
+    meta: 'Win',
+    win: 'Win',
+    space: 'Leertaste',
+  };
+  return hotkey
+    .split('+')
+    .map((p) => {
+      const k = p.trim().toLowerCase();
+      return names[k] ?? k.toUpperCase();
+    })
+    .join('+');
+}
+
+/** Builds a hotkey string ("ctrl+shift+v") from a key event, or null if
+ *  the event is only a modifier or has no modifier. */
+export function hotkeyFromEvent(e: {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}): string | null {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'OS'].includes(e.key)) return null;
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push('ctrl');
+  if (e.altKey) mods.push('alt');
+  if (e.shiftKey) mods.push('shift');
+  if (e.metaKey) mods.push('super');
+  if (mods.length === 0) return null;
+  let key: string;
+  if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase();
+  else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code)) key = e.code.toLowerCase();
+  else if (e.code === 'Space') key = 'space';
+  else return null;
+  return [...mods, key].join('+');
 }

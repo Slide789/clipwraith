@@ -4,6 +4,8 @@ import {
   badgeColor,
   badgeInitial,
   countdown,
+  displayHotkey,
+  hotkeyFromEvent,
   relativeTime,
   remainingFraction,
   secretMeta,
@@ -58,6 +60,13 @@ describe('typeLabel', () => {
     expect(typeLabel({ kind: 'link', looksLikeCode: false, lineCount: 1 })).toBe('Link');
     expect(typeLabel({ kind: 'text', looksLikeCode: true, lineCount: 1 })).toBe('Code');
     expect(typeLabel({ kind: 'text', looksLikeCode: false, lineCount: 3 })).toBe('Text, 3 Zeilen');
+    expect(typeLabel({ kind: 'image', looksLikeCode: false, lineCount: 1 })).toBe('Bild');
+    expect(typeLabel({ kind: 'files', looksLikeCode: false, lineCount: 1, fileCount: 1 })).toBe(
+      'Datei',
+    );
+    expect(typeLabel({ kind: 'files', looksLikeCode: false, lineCount: 1, fileCount: 3 })).toBe(
+      '3 Dateien',
+    );
   });
 });
 
@@ -86,5 +95,29 @@ describe('secret helpers', () => {
       'GitHub-Token · wird nie gespeichert',
     );
     expect(secretMeta({ ...base, expiresAtMs: now, wiped: true }, now)).toBe('verweht · gelöscht');
+  });
+});
+
+describe('hotkeys', () => {
+  const ev = (key: string, code: string, mods: Partial<Record<string, boolean>> = {}) => ({
+    key,
+    code,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    ...mods,
+  });
+  it('displays German names', () => {
+    expect(displayHotkey('ctrl+shift+v')).toBe('Strg+Umschalt+V');
+    expect(displayHotkey('alt+space')).toBe('Alt+Leertaste');
+  });
+  it('builds hotkeys from key events', () => {
+    expect(hotkeyFromEvent(ev('V', 'KeyV', { ctrlKey: true, shiftKey: true }))).toBe(
+      'ctrl+shift+v',
+    );
+    expect(hotkeyFromEvent(ev('1', 'Digit1', { altKey: true }))).toBe('alt+1');
+    expect(hotkeyFromEvent(ev('v', 'KeyV'))).toBeNull();
+    expect(hotkeyFromEvent(ev('Shift', 'ShiftLeft', { shiftKey: true }))).toBeNull();
   });
 });

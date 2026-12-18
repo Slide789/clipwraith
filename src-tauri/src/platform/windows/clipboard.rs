@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clipwraith_core::HistoryConfig;
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -18,11 +17,12 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, HWND_MESSAGE, MSG, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE,
@@ -34,8 +34,19 @@ use zeroize::Zeroizing;
 
 use super::wide;
 
-/// Callback: text, source app, and whether the source marked it sensitive.
-type Callback = Box<dyn Fn(String, Option<String>, bool)>;
+/// What was copied.
+pub enum ClipContent {
+    Text(String),
+    /// Packed DIB (`CF_DIBV5` or `CF_DIB`).
+    Image(Vec<u8>),
+    Files(Vec<String>),
+}
+
+/// Callback: content, source app, and whether the source marked it sensitive.
+type Callback = Box<dyn Fn(ClipContent, Option<String>, bool)>;
+
+/// DIBs larger than this are not even copied out of the clipboard.
+const MAX_DIB_BYTES: usize = 256 * 1024 * 1024;
 
 thread_local! {
     /// Callback of the listener thread; only touched on that thread.
@@ -55,7 +66,7 @@ const OPEN_ATTEMPTS: u32 = 8;
 /// source asked to keep it out of clipboard history (password managers).
 pub fn start_clipboard_listener<F>(on_text: F) -> Result<(), String>
 where
-    F: Fn(String, Option<String>, bool) + Send + 'static,
+    F: Fn(ClipContent, Option<String>, bool) + Send + 'static,
 {
     thread::Builder::new()
         .name("clipboard-listener".into())
@@ -176,8 +187,12 @@ fn on_clipboard_update(hwnd: HWND) {
         {
             return;
         }
-        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
-            return; // Milestone 1 records text only
+        let has_files = IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok();
+        let has_text = IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok();
+        let has_image = IsClipboardFormatAvailable(CF_DIBV5.0 as u32).is_ok()
+            || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok();
+        if !(has_files || has_text || has_image) {
+            return;
         }
 
         let source_pid = owner_pid.or_else(|| window_pid(GetForegroundWindow()));
@@ -190,33 +205,88 @@ fn on_clipboard_update(hwnd: HWND) {
         // content is treated as a secret.
         let marked_sensitive = format_dword_is_zero(w!("CanIncludeInClipboardHistory"))
             || format_dword_is_zero(w!("CanUploadToCloudClipboard"));
-        let Ok(handle) = GetClipboardData(CF_UNICODETEXT.0 as u32) else {
-            return;
+        let content = if has_files {
+            read_files()
+        } else if has_text {
+            read_text()
+        } else {
+            read_dib()
         };
+        drop(_guard);
+        let Some(content) = content else { return };
+
+        let source_app = source_pid.and_then(process_name);
+        ON_TEXT.with(|cb| {
+            if let Some(cb) = cb.borrow().as_ref() {
+                cb(content, source_app, marked_sensitive);
+            }
+        });
+    }
+}
+
+/// Reads `CF_UNICODETEXT`. The clipboard must be open.
+unsafe fn read_text() -> Option<ClipContent> {
+    // SAFETY: clipboard is open; the handle is only read while locked.
+    unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
         let hglobal = HGLOBAL(handle.0);
         let bytes = GlobalSize(hglobal);
-        // UTF-16 needs at most 2x the UTF-8 size for BMP text: anything above
-        // twice the limit cannot fit and is skipped without copying it.
-        if bytes > HistoryConfig::default().max_entry_bytes.saturating_mul(2) + 2 {
+        // UTF-16 needs at most 2x the UTF-8 size for BMP text: anything far
+        // above the largest allowed limit is skipped without copying it.
+        if bytes > 64 * 1024 * 1024 * 2 + 2 {
             eprintln!("clipboard text too large ({bytes} bytes), not recorded");
-            return;
+            return None;
         }
         let ptr = GlobalLock(hglobal) as *const u16;
         if ptr.is_null() {
-            return;
+            return None;
         }
         let units = std::slice::from_raw_parts(ptr, bytes / 2);
         let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
         let text = String::from_utf16_lossy(&units[..len]);
         let _ = GlobalUnlock(hglobal);
-        drop(_guard);
+        Some(ClipContent::Text(text))
+    }
+}
 
-        let source_app = source_pid.and_then(process_name);
-        ON_TEXT.with(|cb| {
-            if let Some(cb) = cb.borrow().as_ref() {
-                cb(text, source_app, marked_sensitive);
-            }
-        });
+/// Reads `CF_HDROP` (copied files). The clipboard must be open.
+unsafe fn read_files() -> Option<ClipContent> {
+    // SAFETY: clipboard is open; DragQueryFileW only reads the handle.
+    unsafe {
+        let handle = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+        let hdrop = HDROP(handle.0);
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        let mut paths = Vec::new();
+        for i in 0..count.min(10_000) {
+            let len = DragQueryFileW(hdrop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let got = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+            paths.push(String::from_utf16_lossy(&buf[..got]));
+        }
+        (!paths.is_empty()).then_some(ClipContent::Files(paths))
+    }
+}
+
+/// Reads `CF_DIBV5` or `CF_DIB`. The clipboard must be open.
+unsafe fn read_dib() -> Option<ClipContent> {
+    // SAFETY: clipboard is open; the handle is only read while locked.
+    unsafe {
+        let handle = GetClipboardData(CF_DIBV5.0 as u32)
+            .or_else(|_| GetClipboardData(CF_DIB.0 as u32))
+            .ok()?;
+        let hglobal = HGLOBAL(handle.0);
+        let bytes = GlobalSize(hglobal);
+        if bytes > MAX_DIB_BYTES {
+            eprintln!("clipboard image too large ({bytes} bytes), not recorded");
+            return None;
+        }
+        let ptr = GlobalLock(hglobal) as *const u8;
+        if ptr.is_null() {
+            return None;
+        }
+        let data = std::slice::from_raw_parts(ptr, bytes).to_vec();
+        let _ = GlobalUnlock(hglobal);
+        Some(ClipContent::Image(data))
     }
 }
 
@@ -295,6 +365,34 @@ pub fn write_clipboard_text(text: &str, sensitive: bool) -> Result<(), String> {
                 &zero,
             );
         }
+    }
+    Ok(())
+}
+
+/// Puts an image on the clipboard as `CF_DIB` (all apps) and `PNG` (keeps
+/// transparency in apps that support it).
+pub fn write_clipboard_image(dib: &[u8], png: &[u8]) -> Result<(), String> {
+    let _guard = OpenClipboardGuard::open(listener_hwnd())
+        .ok_or("Die Zwischenablage ist gerade von einer anderen App gesperrt.")?;
+    // SAFETY: clipboard is open.
+    unsafe {
+        EmptyClipboard().map_err(|e| e.to_string())?;
+        set_clipboard_bytes(CF_DIB.0 as u32, dib)?;
+        let _ = set_clipboard_bytes(registered_format(w!("PNG")), png);
+    }
+    Ok(())
+}
+
+/// Puts files on the clipboard (`CF_HDROP`, as "copy").
+pub fn write_clipboard_files(dropfiles: &[u8]) -> Result<(), String> {
+    let _guard = OpenClipboardGuard::open(listener_hwnd())
+        .ok_or("Die Zwischenablage ist gerade von einer anderen App gesperrt.")?;
+    // SAFETY: clipboard is open.
+    unsafe {
+        EmptyClipboard().map_err(|e| e.to_string())?;
+        set_clipboard_bytes(CF_HDROP.0 as u32, dropfiles)?;
+        let copy = 1u32.to_ne_bytes(); // DROPEFFECT_COPY
+        let _ = set_clipboard_bytes(registered_format(w!("Preferred DropEffect")), &copy);
     }
     Ok(())
 }

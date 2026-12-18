@@ -4,13 +4,16 @@
 use std::thread;
 use std::time::Duration;
 
-use clipwraith_core::{CopyInfo, PushOutcome, SecretTimeout, Settings, Verdict, evaluate};
+use clipwraith_core::{
+    CopyInfo, NotSecretList, PushOutcome, SecretTimeout, Settings, Verdict, clean_url, evaluate,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use zeroize::Zeroizing;
 
+use crate::platform::ClipContent;
 use crate::state::{AppState, now_ms};
-use crate::{EVENT_HISTORY_CHANGED, platform, popup, settings_store, tray};
+use crate::{EVENT_HISTORY_CHANGED, hotkey, platform, popup, settings_store, storage, tray};
 
 /// Event sent to the popup when incognito or secret settings change.
 pub const EVENT_STATUS_CHANGED: &str = "status-changed";
@@ -38,30 +41,87 @@ fn history_changed(app: &AppHandle) {
     let _ = app.emit(EVENT_HISTORY_CHANGED, ());
 }
 
-/// Called by the clipboard listener for every copied text.
-pub fn on_copy(app: &AppHandle, text: String, source_app: Option<String>, marked_sensitive: bool) {
+/// Called by the clipboard listener for every copy.
+pub fn on_copy(app: &AppHandle, content: ClipContent, source_app: Option<String>, marked_sensitive: bool) {
+    let state = app.state::<AppState>();
+    let settings = state.settings().clone();
+    if settings.incognito || settings.is_excluded(source_app.as_deref()) {
+        return;
+    }
+    let now = now_ms();
+    let outcome = match content {
+        ClipContent::Text(text) => {
+            return on_copy_text(app, &settings, text, source_app, marked_sensitive);
+        }
+        ClipContent::Files(paths) => {
+            if !settings.record_files {
+                return;
+            }
+            state.history().push_files(paths, source_app, now)
+        }
+        ClipContent::Image(dib) => {
+            if !settings.record_images {
+                return;
+            }
+            let data = clipwraith_core::image::dib_to_rgba(&dib)
+                .and_then(|rgba| clipwraith_core::image::image_data(&rgba));
+            match data {
+                Ok(image) => state.history().push_image(image, source_app, now),
+                Err(e) => {
+                    eprintln!("image not recorded: {e}");
+                    return;
+                }
+            }
+        }
+    };
+    if let PushOutcome::Added(id) | PushOutcome::MovedToTop(id) = outcome {
+        storage::persist(app, id);
+        history_changed(app);
+    }
+}
+
+fn on_copy_text(
+    app: &AppHandle,
+    settings: &Settings,
+    text: String,
+    source_app: Option<String>,
+    marked_sensitive: bool,
+) {
     let mut text = Zeroizing::new(text);
     let state = app.state::<AppState>();
-    let (verdict, timeout, notify) = {
-        let settings = state.settings();
-        let not_secret = state.not_secret();
-        let verdict = evaluate(
-            &settings,
-            &not_secret,
+    let not_secret = storage::is_not_secret(app, &text);
+    let verdict = {
+        let mut list = NotSecretList::new();
+        if not_secret {
+            list.insert(&text);
+        }
+        evaluate(
+            settings,
+            &list,
             CopyInfo {
                 text: &text,
                 source_app: source_app.as_deref(),
                 marked_sensitive,
             },
-        );
-        (verdict, settings.secret_timeout, settings.notify_on_secret)
+        )
     };
     let now = now_ms();
     let outcome = match verdict {
         Verdict::Ignore(_) => return,
-        Verdict::Record => state.history().push(std::mem::take(&mut *text), source_app, now),
+        Verdict::Record => {
+            // Links: remove tracking parameters on the clipboard too.
+            if settings.clean_links {
+                if let Some(clean) = clean_url(&text) {
+                    if platform::write_clipboard_text(&clean, false).is_ok() {
+                        *text = clean;
+                    }
+                }
+            }
+            state.history().push(std::mem::take(&mut *text), source_app, now)
+        }
         Verdict::Secret(detection) => {
             let label = detection.kind.label();
+            let timeout = settings.secret_timeout;
             let outcome = state.history().push_secret(
                 std::mem::take(&mut *text),
                 source_app,
@@ -69,7 +129,7 @@ pub fn on_copy(app: &AppHandle, text: String, source_app: Option<String>, marked
                 detection,
                 timeout.millis(),
             );
-            if notify {
+            if settings.notify_on_secret {
                 if let PushOutcome::Added(id) | PushOutcome::MovedToTop(id) = outcome {
                     notify_secret(app, id, label, timeout);
                 }
@@ -77,7 +137,10 @@ pub fn on_copy(app: &AppHandle, text: String, source_app: Option<String>, marked
             outcome
         }
     };
-    if outcome.changed() {
+    if let PushOutcome::Added(id) | PushOutcome::MovedToTop(id) = outcome {
+        // For a secret this makes sure an older normal copy of the same text
+        // is removed from disk.
+        storage::persist(app, id);
         history_changed(app);
     }
 }
@@ -142,24 +205,43 @@ pub fn mark_not_secret(app: &AppHandle, id: u64) -> bool {
         .mark_not_secret(id)
         .map(|t| Zeroizing::new(t.to_string()));
     let Some(text) = text else { return false };
-    state.not_secret().insert(&text);
+    storage::add_not_secret(app, &text);
+    storage::persist(app, id);
     history_changed(app);
     true
 }
 
-/// Starts the 1-second timer that wipes expired secrets and picks up manual
-/// edits of `settings.json`.
+/// Starts the 1-second timer that wipes expired secrets, picks up manual
+/// edits of `settings.json` and applies the retention rule once a minute.
 pub fn start_timer(app: &AppHandle) {
     let app = app.clone();
     let _ = thread::Builder::new().name("secret-timer".into()).spawn(move || {
+        let mut seconds: u64 = 0;
         loop {
             thread::sleep(Duration::from_secs(1));
             if let Some(old) = settings_store::reload_if_changed(&app) {
                 apply_settings_change(&app, &old);
             }
             tick(&app);
+            if seconds % 60 == 0 {
+                apply_retention(&app);
+            }
+            seconds += 1;
         }
     });
+}
+
+/// Removes entries older than the retention period (pinned ones stay).
+pub fn apply_retention(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(max_age) = state.settings().retention_ms() else {
+        return;
+    };
+    let removed = state.history().prune_older_than(max_age, now_ms());
+    if !removed.is_empty() {
+        storage::delete(app, &removed);
+        history_changed(app);
+    }
 }
 
 fn tick(app: &AppHandle) {
@@ -216,15 +298,39 @@ pub fn apply_settings_change(app: &AppHandle, old: &Settings) {
         history_changed(app);
     }
     if new.excluded_apps != old.excluded_apps {
-        let mut removed = 0;
+        let mut removed = Vec::new();
         for app_name in &new.excluded_apps {
             if !old.is_excluded(Some(app_name)) {
-                removed += state.history().remove_from_app(app_name);
+                removed.extend(state.history().remove_from_app(app_name));
             }
         }
-        if removed > 0 {
+        if !removed.is_empty() {
+            storage::delete(app, &removed);
             history_changed(app);
         }
+    }
+    if new.history_config() != old.history_config() {
+        state.history().set_config(new.history_config());
+        let evicted = state.history().take_evicted();
+        storage::delete(app, &evicted);
+        history_changed(app);
+    }
+    if new.save_history != old.save_history {
+        if new.save_history {
+            storage::open(app);
+            storage::sync_all(app);
+        } else {
+            storage::disable(app);
+        }
+    }
+    if new.retention_days != old.retention_days {
+        apply_retention(app);
+    }
+    if new.popup_hotkey != old.popup_hotkey {
+        let _ = hotkey::register(app, &old.popup_hotkey);
+    }
+    if new.autostart != old.autostart {
+        crate::autostart::set(app, new.autostart);
     }
     tray::sync(app);
     let _ = app.emit(EVENT_STATUS_CHANGED, status(app));

@@ -6,6 +6,9 @@
     getStatus,
     hidePopup,
     keepSecret,
+    openSettings,
+    pasteTransformed,
+    togglePin,
     markNotSecret,
     onHistoryChanged,
     onPopupShown,
@@ -17,6 +20,7 @@
     type EntryView,
     type Filter,
     type Status,
+    type Transform,
   } from './lib/api';
   import GhostMark from './lib/GhostMark.svelte';
   import Row from './lib/Row.svelte';
@@ -24,8 +28,21 @@
   const FILTERS: { id: Filter; label: string }[] = [
     { id: 'all', label: 'Alle' },
     { id: 'text', label: 'Text' },
+    { id: 'images', label: 'Bilder' },
     { id: 'links', label: 'Links' },
+    { id: 'files', label: 'Dateien' },
+    { id: 'pinned', label: 'Angeheftet' },
   ];
+
+  /** Alt+key transforms the selected text entry and pastes the result. */
+  const TRANSFORMS: Record<string, Transform> = {
+    j: 'formatJson',
+    b: 'base64Encode',
+    B: 'base64Decode',
+    u: 'upper',
+    l: 'lower',
+    t: 'trim',
+  };
 
   let query = $state('');
   let filter = $state<Filter>('all');
@@ -37,6 +54,14 @@
   let list: HTMLDivElement | undefined = $state();
 
   let status = $state<Status>({ incognito: false, detectSecrets: true });
+  let toast = $state<string | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showToast(text: string) {
+    toast = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = null), 2500);
+  }
   /** Secret shown in plain text while held (max 5 s). */
   let revealed = $state<{ id: number; text: string } | null>(null);
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
@@ -74,6 +99,27 @@
     endReveal();
     await markNotSecret(id);
     await refresh(id);
+  }
+
+  async function pinSelected() {
+    const entry = entries[selected];
+    if (!entry || entry.secret) return;
+    await togglePin(entry.id);
+    await refresh(entry.id);
+  }
+
+  async function transformSelected(t: Transform) {
+    const entry = entries[selected];
+    if (!entry) return;
+    if (entry.secret || (entry.kind !== 'text' && entry.kind !== 'link')) {
+      showToast('Nur normaler Text lässt sich umwandeln');
+      return;
+    }
+    try {
+      await pasteTransformed(entry.id, t);
+    } catch (err) {
+      showToast(String(err));
+    }
   }
 
   async function excludeSelectedApp() {
@@ -160,6 +206,25 @@
       e.preventDefault();
       void excludeSelectedApp();
       return;
+    }
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      void pinSelected();
+      return;
+    }
+    if (e.ctrlKey && e.key === ',') {
+      e.preventDefault();
+      void openSettings();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey) {
+      const key = e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : '';
+      const t = TRANSFORMS[e.shiftKey ? key.toUpperCase() : key];
+      if (t) {
+        e.preventDefault();
+        void transformSelected(t);
+        return;
+      }
     }
     if (revealed !== null && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) endReveal();
     switch (e.key) {
@@ -320,7 +385,7 @@
           <p>Keine Treffer</p>
         {:else}
           <p>Noch nichts kopiert</p>
-          <span>Kopierter Text erscheint hier.</span>
+          <span>Kopierter Text, Bilder und Dateien erscheinen hier.</span>
         {/if}
       </div>
     {/each}
@@ -339,16 +404,33 @@
         <kbd>Strg+K</kbd> Kein Secret
       </button>
     {:else}
-      <span><kbd>↑↓</kbd> Auswählen</span>
       <span><kbd>Enter</kbd> Einfügen</span>
-      <span><kbd>Entf</kbd> Löschen</span>
-      <span><kbd>Esc</kbd> Schließen</span>
+      <span><kbd>Strg+P</kbd> Anheften</span>
+      <span><kbd>Alt+J/B/U/L/T</kbd> Umwandeln</span>
+      <button
+        type="button"
+        class="gear"
+        tabindex="-1"
+        aria-label="Einstellungen (Strg+,)"
+        title="Einstellungen (Strg+,)"
+        onclick={() => void openSettings()}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" /><path
+            d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"
+          />
+        </svg>
+      </button>
     {/if}
   </footer>
+  {#if toast}
+    <div class="toast" role="status">{toast}</div>
+  {/if}
 </main>
 
 <style>
   .popup {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -491,6 +573,28 @@
     font-size: 11.5px;
     color: var(--cw-text-subtle);
     white-space: nowrap;
+  }
+  .gear {
+    margin-left: auto;
+    display: grid;
+    place-items: center;
+  }
+  .gear svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+  }
+  .toast {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 44px;
+    padding: 8px 10px;
+    border-radius: var(--cw-radius-control);
+    background: var(--cw-surface-button);
+    border: 1px solid var(--cw-border-control);
+    font-size: 12px;
+    color: var(--cw-text-secondary);
   }
   footer button {
     padding: 0;

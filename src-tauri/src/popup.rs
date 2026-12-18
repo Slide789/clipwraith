@@ -56,7 +56,11 @@ pub fn show(app: &AppHandle, remember_focus: bool) {
     };
     app.state::<AppState>().set_previous_window(target);
 
-    place_at_cursor(app, &win);
+    if app.state::<AppState>().settings().popup_position == clipwraith_core::PopupPosition::Center {
+        let _ = win.center();
+    } else {
+        place_at_cursor(app, &win);
+    }
     let _ = win.show();
     let _ = win.unminimize();
     let _ = win.set_focus();

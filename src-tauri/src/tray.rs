@@ -7,14 +7,14 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::state::AppState;
-use crate::{EVENT_HISTORY_CHANGED, platform, popup, secrets, settings_store};
+use crate::{EVENT_HISTORY_CHANGED, hotkey, platform, popup, secrets, settings_window, storage};
 
 const TRAY_ID: &str = "clipwraith";
 const MENU_OPEN: &str = "open";
 const MENU_INCOGNITO: &str = "incognito";
 const MENU_NOTIFY: &str = "notify";
 const MENU_CLEAR: &str = "clear";
-const MENU_SETTINGS_FILE: &str = "settings-file";
+const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
 const TIMEOUT_PREFIX: &str = "timeout:";
 
@@ -23,6 +23,7 @@ const ICON_INCOGNITO: &[u8] = include_bytes!("../icons/tray-incognito.png");
 
 /// Menu items whose check marks follow the settings.
 struct TrayItems {
+    open: MenuItem<Wry>,
     incognito: CheckMenuItem<Wry>,
     notify: CheckMenuItem<Wry>,
     timeouts: Vec<(SecretTimeout, CheckMenuItem<Wry>)>,
@@ -33,7 +34,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(
         app,
         MENU_OPEN,
-        "Historie öffnen\tStrg+Umschalt+V",
+        open_label(&settings.popup_hotkey),
         true,
         None::<&str>,
     )?;
@@ -73,13 +74,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .collect();
     let timeout_menu = Submenu::with_items(app, "Secrets löschen nach", true, &timeout_refs)?;
     let clear = MenuItem::with_id(app, MENU_CLEAR, "Historie leeren…", true, None::<&str>)?;
-    let settings_file = MenuItem::with_id(
-        app,
-        MENU_SETTINGS_FILE,
-        "Einstellungsdatei öffnen…",
-        true,
-        None::<&str>,
-    )?;
+    let settings_item = MenuItem::with_id(app, MENU_SETTINGS, "Einstellungen…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Beenden", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -91,13 +86,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &notify,
             &PredefinedMenuItem::separator(app)?,
             &clear,
-            &settings_file,
+            &settings_item,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
     )?;
 
     app.manage(TrayItems {
+        open: open.clone(),
         incognito,
         notify,
         timeouts,
@@ -132,20 +128,14 @@ fn on_menu(app: &AppHandle, id: &str) {
         MENU_CLEAR => {
             if platform::confirm(
                 "Historie leeren",
-                "Alle Einträge im Verlauf löschen? Das lässt sich nicht rückgängig machen.",
+                "Alle Einträge im Verlauf löschen? Angeheftete Einträge bleiben. Das lässt sich nicht rückgängig machen.",
             ) {
                 app.state::<AppState>().history().clear();
+                storage::clear_unpinned(app);
                 let _ = app.emit(EVENT_HISTORY_CHANGED, ());
             }
         }
-        MENU_SETTINGS_FILE => {
-            if let Some(path) = settings_store::path(app) {
-                if !path.exists() {
-                    settings_store::save(app);
-                }
-                platform::open_in_editor(&path);
-            }
-        }
+        MENU_SETTINGS => settings_window::show(app),
         MENU_QUIT => app.exit(0),
         other => {
             if let Some(t) = other
@@ -162,6 +152,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 pub fn sync(app: &AppHandle) {
     let settings = app.state::<AppState>().settings().clone();
     if let Some(items) = app.try_state::<TrayItems>() {
+        let _ = items.open.set_text(open_label(&settings.popup_hotkey));
         let _ = items.incognito.set_checked(settings.incognito);
         let _ = items.notify.set_checked(settings.notify_on_secret);
         for (t, item) in &items.timeouts {
@@ -179,6 +170,10 @@ pub fn sync(app: &AppHandle) {
         }
         let _ = tray.set_tooltip(Some(tooltip));
     }
+}
+
+fn open_label(hotkey: &str) -> String {
+    format!("Historie öffnen\t{}", hotkey::display(hotkey))
 }
 
 pub fn set_tooltip(app: &AppHandle, text: &str) {
