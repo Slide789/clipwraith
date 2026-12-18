@@ -127,9 +127,10 @@ Both fonts ship with Windows 11, nothing is bundled. Text in rows is one line wi
 
 - Background `secret-bg`, amber ghost icon on `secret-icon-bg`.
 - Masked text: first 4 characters of a known prefix (or first 2), then `••••••••`, then the last 4 characters. Example `ghp_••••••••3f2a`. Unknown types: `••••••••` + last 2.
-- Meta: `<Type> · löscht in m:ss`. Type names: GitHub-Token, AWS-Key, Stripe-Key, Slack-Token, API-Key, JWT, Private Key, Passwort, Kreditkarte, IBAN.
+- Meta: `<Type> · löscht in m:ss`. Type names: GitHub-Token, AWS-Key, Stripe-Key, Slack-Token, API-Key, JWT, Private Key, Verbindungs-String, Passwort, Kreditkarte, IBAN. Kept secrets: `<Type> · behalten`; timeout "Nie": `<Type> · wird nie gespeichert` (no ring).
 - Countdown ring: 22 px, stroke 2.5 px, `secret` on `secret-track`, starts full and drains clockwise from 12 o'clock.
-- **Hold to reveal:** press and hold the mouse button or Space on the selected row. Shows plain text in `secret-revealed` with an amber 1 px border and an eye icon, for as long as held, max 5 s, then masks again. Never revealed by hover.
+- **Actions:** Behalten (Ctrl+B) and Kein Secret (Ctrl+K) appear as clickable key hints in the footer while a secret is selected (inline buttons crowded the masked text).
+- **Hold to reveal:** press and hold the mouse button (≥ 200 ms, release does not paste) or Space (search box empty) on the selected row. Shows plain text in `secret-revealed` with an amber 1 px border and an eye icon, for as long as held, max 5 s, then masks again. Never revealed by hover.
 - **Expired:** row turns into a dashed placeholder (`AKIA••••••••••••`, "verweht · gelöscht") for 10 s, then disappears.
 
 ### 6.3 Notification
@@ -137,12 +138,14 @@ Both fonts ship with Windows 11, nothing is bundled. Text in rows is one line wi
 - Native Windows toast (respects Do Not Disturb, lands in Notification Center).
 - Title: "`<Type>` erkannt". Body: "Wird in 2:00 aus der Zwischenablage gelöscht. Einfügen funktioniert bis dahin normal."
 - Buttons: **Behalten** (primary) and **Kein Secret**.
-- Implementation note: action buttons need WinRT toast XML (e.g. via the `windows` crate or a toast crate); check in Milestone 2 that this works with Tauri.
+- Implemented with `tauri-winrt-notification` (WinRT toast XML), silent, short duration. Timeout "Nie" shows only **Kein Secret**. Clicking the body opens the popup.
 
 ### 6.4 Tray
 
 - Icon: logo silhouette in accent. Incognito: dashed outline, 75 % opacity.
 - Menu: Historie öffnen (Strg+⇧+V) · Inkognito-Modus (toggle) · Historie leeren… · Einstellungen · separator · Beenden.
+- Milestone 2 menu (no settings window yet): Historie öffnen · Inkognito-Modus · — · Secrets löschen nach ▸ (30 Sekunden, 2 Minuten, 5 Minuten, Nie) · Benachrichtigung bei Secrets · — · Historie leeren… · Einstellungsdatei öffnen… · — · Beenden.
+- Popup in incognito: dashed banner "Inkognito – Aufzeichnung pausiert" with a **Fortsetzen** button above the search box.
 
 ### 6.5 Settings window
 

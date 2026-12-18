@@ -69,3 +69,33 @@ export function typeLabel(entry: {
   const base = entry.looksLikeCode ? 'Code' : 'Text';
   return entry.lineCount > 1 ? `${base}, ${entry.lineCount} Zeilen` : base;
 }
+
+/** Countdown text "m:ss" for the remaining time of a secret. */
+export function countdown(expiresAtMs: number, nowMs: number): string {
+  const total = Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Remaining share of a secret's time, 1 = full, 0 = expired. */
+export function remainingFraction(
+  detectedAtMs: number,
+  expiresAtMs: number,
+  nowMs: number,
+): number {
+  const total = expiresAtMs - detectedAtMs;
+  if (total <= 0) return 0;
+  return Math.max(0, Math.min(1, (expiresAtMs - nowMs) / total));
+}
+
+/** Meta line of a secret row (DESIGN.md 6.2). */
+export function secretMeta(
+  secret: { label: string; expiresAtMs: number | null; kept: boolean; wiped: boolean },
+  nowMs: number,
+): string {
+  if (secret.wiped) return 'verweht · gelöscht';
+  if (secret.kept) return `${secret.label} · behalten`;
+  if (secret.expiresAtMs === null) return `${secret.label} · wird nie gespeichert`;
+  return `${secret.label} · löscht in ${countdown(secret.expiresAtMs, nowMs)}`;
+}

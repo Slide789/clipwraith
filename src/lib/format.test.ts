@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { appName, badgeColor, badgeInitial, relativeTime, typeLabel } from './format';
+import {
+  appName,
+  badgeColor,
+  badgeInitial,
+  countdown,
+  relativeTime,
+  remainingFraction,
+  secretMeta,
+  typeLabel,
+} from './format';
 
 describe('relativeTime', () => {
   const now = 1_700_000_000_000;
@@ -49,5 +58,33 @@ describe('typeLabel', () => {
     expect(typeLabel({ kind: 'link', looksLikeCode: false, lineCount: 1 })).toBe('Link');
     expect(typeLabel({ kind: 'text', looksLikeCode: true, lineCount: 1 })).toBe('Code');
     expect(typeLabel({ kind: 'text', looksLikeCode: false, lineCount: 3 })).toBe('Text, 3 Zeilen');
+  });
+});
+
+describe('secret helpers', () => {
+  const now = 1_700_000_000_000;
+  it('formats the countdown', () => {
+    expect(countdown(now + 120_000, now)).toBe('2:00');
+    expect(countdown(now + 61_500, now)).toBe('1:02');
+    expect(countdown(now - 5, now)).toBe('0:00');
+  });
+  it('computes the remaining fraction', () => {
+    expect(remainingFraction(now, now + 100, now)).toBe(1);
+    expect(remainingFraction(now, now + 100, now + 50)).toBe(0.5);
+    expect(remainingFraction(now, now + 100, now + 500)).toBe(0);
+    expect(remainingFraction(now, now, now)).toBe(0);
+  });
+  it('builds the meta line', () => {
+    const base = { label: 'GitHub-Token', kept: false, wiped: false };
+    expect(secretMeta({ ...base, expiresAtMs: now + 102_000 }, now)).toBe(
+      'GitHub-Token · löscht in 1:42',
+    );
+    expect(secretMeta({ ...base, expiresAtMs: null, kept: true }, now)).toBe(
+      'GitHub-Token · behalten',
+    );
+    expect(secretMeta({ ...base, expiresAtMs: null }, now)).toBe(
+      'GitHub-Token · wird nie gespeichert',
+    );
+    expect(secretMeta({ ...base, expiresAtMs: now, wiped: true }, now)).toBe('verweht · gelöscht');
   });
 });

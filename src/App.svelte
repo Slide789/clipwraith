@@ -2,13 +2,21 @@
   import { onMount, tick } from 'svelte';
   import {
     deleteEntry,
+    excludeSourceApp,
+    getStatus,
     hidePopup,
+    keepSecret,
+    markNotSecret,
     onHistoryChanged,
     onPopupShown,
+    onStatusChanged,
     pasteEntry,
+    revealSecret,
     searchHistory,
+    setIncognito,
     type EntryView,
     type Filter,
+    type Status,
   } from './lib/api';
   import GhostMark from './lib/GhostMark.svelte';
   import Row from './lib/Row.svelte';
@@ -28,7 +36,52 @@
   let input: HTMLInputElement | undefined = $state();
   let list: HTMLDivElement | undefined = $state();
 
+  let status = $state<Status>({ incognito: false, detectSecrets: true });
+  /** Secret shown in plain text while held (max 5 s). */
+  let revealed = $state<{ id: number; text: string } | null>(null);
+  let revealTimer: ReturnType<typeof setTimeout> | undefined;
+  const REVEAL_MAX_MS = 5000;
+
   let requestSeq = 0;
+
+  const selectedEntry = $derived(entries[selected]);
+  const selectedSecret = $derived(
+    selectedEntry?.secret && !selectedEntry.secret.wiped ? selectedEntry : undefined,
+  );
+
+  async function startReveal(id: number) {
+    try {
+      const text = await revealSecret(id);
+      revealed = { id, text };
+      clearTimeout(revealTimer);
+      revealTimer = setTimeout(endReveal, REVEAL_MAX_MS);
+    } catch {
+      revealed = null;
+    }
+  }
+
+  function endReveal() {
+    clearTimeout(revealTimer);
+    revealed = null;
+  }
+
+  async function keep(id: number) {
+    await keepSecret(id);
+    await refresh(id);
+  }
+
+  async function notSecret(id: number) {
+    endReveal();
+    await markNotSecret(id);
+    await refresh(id);
+  }
+
+  async function excludeSelectedApp() {
+    const entry = entries[selected];
+    if (!entry?.sourceApp) return;
+    await excludeSourceApp(entry.id);
+    await refresh();
+  }
 
   /** Reloads the list; keeps the selected entry selected when it still exists. */
   async function refresh(keepId?: number) {
@@ -54,7 +107,8 @@
 
   async function activate(index: number, plainText: boolean) {
     const entry = entries[index];
-    if (!entry) return;
+    if (!entry || entry.secret?.wiped) return;
+    endReveal();
     try {
       await pasteEntry(entry.id, plainText);
     } catch (err) {
@@ -83,6 +137,31 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
+    // Hold Space on a selected secret to show it (search box empty).
+    if (e.key === ' ' && query === '' && selectedSecret) {
+      e.preventDefault();
+      if (!e.repeat && revealed === null) void startReveal(selectedSecret.id);
+      return;
+    }
+    if (e.ctrlKey && !e.altKey && selectedSecret) {
+      const k = e.key.toLowerCase();
+      if (k === 'b') {
+        e.preventDefault();
+        void keep(selectedSecret.id);
+        return;
+      }
+      if (k === 'k') {
+        e.preventDefault();
+        void notSecret(selectedSecret.id);
+        return;
+      }
+    }
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      void excludeSelectedApp();
+      return;
+    }
+    if (revealed !== null && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) endReveal();
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault();
@@ -131,7 +210,12 @@
     }
   }
 
+  function onKeyup(e: KeyboardEvent) {
+    if (e.key === ' ') endReveal();
+  }
+
   async function onShown() {
+    endReveal();
     query = '';
     filter = 'all';
     opening = false;
@@ -146,11 +230,18 @@
     const unlisten = [
       onHistoryChanged(() => void refresh(entries[selected]?.id)),
       onPopupShown(() => void onShown()),
+      onStatusChanged((s) => (status = s)),
     ];
     void refresh();
-    const timer = setInterval(() => (now = Date.now()), 30_000);
+    void getStatus().then((s) => (status = s));
+    // Every second, so secret countdowns tick.
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    const blur = () => endReveal();
+    window.addEventListener('blur', blur);
     return () => {
       clearInterval(timer);
+      window.removeEventListener('blur', blur);
+      endReveal();
       for (const u of unlisten) void u.then((fn) => fn());
     };
   });
@@ -161,9 +252,18 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} />
 
 <main class="popup" class:opening>
+  {#if status.incognito}
+    <div class="incognito" role="status">
+      <GhostMark size={14} />
+      <span>Inkognito – Aufzeichnung pausiert</span>
+      <button type="button" tabindex="-1" onclick={() => void setIncognito(false)}>
+        Fortsetzen
+      </button>
+    </div>
+  {/if}
   <header>
     <label class="search">
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
@@ -209,6 +309,9 @@
         {now}
         onselect={() => (selected = i)}
         onactivate={(plain) => void activate(i, plain)}
+        revealed={revealed?.id === entry.id ? revealed.text : null}
+        onholdstart={() => void startReveal(entry.id)}
+        onholdend={endReveal}
       />
     {:else}
       <div class="empty">
@@ -224,10 +327,23 @@
   </div>
 
   <footer>
-    <span><kbd>↑↓</kbd> Auswählen</span>
-    <span><kbd>Enter</kbd> Einfügen</span>
-    <span><kbd>Entf</kbd> Löschen</span>
-    <span><kbd>Esc</kbd> Schließen</span>
+    {#if selectedSecret}
+      {@const id = selectedSecret.id}
+      <span><kbd>Leertaste</kbd> halten: Anzeigen</span>
+      {#if !selectedSecret.secret?.kept && selectedSecret.secret?.expiresAtMs !== null}
+        <button type="button" tabindex="-1" onclick={() => void keep(id)}>
+          <kbd>Strg+B</kbd> Behalten
+        </button>
+      {/if}
+      <button type="button" tabindex="-1" onclick={() => void notSecret(id)}>
+        <kbd>Strg+K</kbd> Kein Secret
+      </button>
+    {:else}
+      <span><kbd>↑↓</kbd> Auswählen</span>
+      <span><kbd>Enter</kbd> Einfügen</span>
+      <span><kbd>Entf</kbd> Löschen</span>
+      <span><kbd>Esc</kbd> Schließen</span>
+    {/if}
   </footer>
 </main>
 
@@ -253,6 +369,32 @@
 
   header {
     padding: 12px 12px 8px;
+  }
+  .incognito {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    color: var(--cw-text-secondary);
+    border-bottom: 1px dashed var(--cw-border-chip);
+  }
+  .incognito :global(svg) {
+    color: var(--cw-accent);
+    opacity: 0.75;
+  }
+  .incognito span {
+    flex: 1;
+  }
+  .incognito button {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--cw-radius-control);
+    border: 1px solid var(--cw-border-control);
+    background: var(--cw-surface-button);
+    color: var(--cw-text-primary);
+    font-size: 12px;
+    cursor: pointer;
   }
   .search {
     display: flex;
@@ -349,6 +491,18 @@
     font-size: 11.5px;
     color: var(--cw-text-subtle);
     white-space: nowrap;
+  }
+  footer button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  footer button:hover,
+  footer button:hover kbd {
+    color: var(--cw-secret);
   }
   kbd {
     font-family: inherit;
