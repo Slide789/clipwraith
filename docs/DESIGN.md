@@ -1,6 +1,6 @@
 # Clipwraith Design
 
-Status: **Phase 0 draft, direction F ("Acrylic glass") chosen, waiting for final sign-off.**
+Status: **Approved (Phase 0). Direction F ("Acrylic glass"), logo 1 ("Clipboard ghost").**
 
 This document is the single source of truth for how Clipwraith looks and feels. All UI in later milestones uses these tokens and components. Static mockups live in [`docs/mockups/`](mockups/); `f-acrylic.html` is the reference, `d-light.html` shows the light theme.
 
@@ -153,12 +153,16 @@ Both fonts ship with Windows 11, nothing is bundled. Text in rows is one line wi
 
 ## 7. Logo and app icon
 
-Two candidates (see mockups, bottom right):
+**Chosen: "Clipboard ghost".** A ghost silhouette with a clipboard clip on top; two short text lines act as the face. Files in [`docs/brand/`](brand/):
 
-1. **Clipboard ghost** (default): ghost silhouette with a clipboard clip on top; two short "text lines" act as the face.
-2. **Fading clipboard:** clipboard whose bottom edge turns into a ghost hem with two drifting fragments.
+| File | Use |
+|---|---|
+| `logo-mark.svg` | Mark in `accent` (dark backgrounds) |
+| `logo-mark-light.svg` | Mark in light-theme accent `#087F79` |
+| `logo-mark-mono.svg` | `currentColor`, for single-colour contexts |
+| `app-icon.svg` | App icon: mark on `#15161A` tile, radius 58/256 |
 
-Rules: single filled shape in accent, no gradients, must read at 16 × 16. Final pick pending.
+Rules: single filled shape, no gradients, no extra details, must read at 16 × 16. The clip and the two face lines are cut-outs (transparent), not painted in a background colour. Tray icon in incognito mode: same silhouette as a dashed outline at 75 % opacity. Rejected candidates are on the design canvas for reference.
 
 ## 8. Motion
 
