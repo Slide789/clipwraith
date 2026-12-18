@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use zeroize::Zeroizing;
 
-use crate::entry::{Entry, EntryKind, EntryView, SecretState};
+use crate::entry::{Entry, EntryKind, EntryView, ImageData, SecretState};
 use crate::search::{Filter, fuzzy_score};
 use crate::secret::Detection;
 
@@ -25,6 +25,8 @@ pub struct HistoryConfig {
     pub max_entries: usize,
     /// Texts larger than this (in UTF-8 bytes) are not recorded.
     pub max_entry_bytes: usize,
+    /// Images whose PNG is larger than this are not recorded.
+    pub max_image_bytes: usize,
 }
 
 impl Default for HistoryConfig {
@@ -32,6 +34,7 @@ impl Default for HistoryConfig {
         Self {
             max_entries: 200,
             max_entry_bytes: 1024 * 1024,
+            max_image_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -62,6 +65,8 @@ pub struct History {
     config: HistoryConfig,
     entries: VecDeque<Entry>,
     next_id: u64,
+    /// Ids dropped by the size limit since the last [`History::take_evicted`].
+    evicted: Vec<u64>,
 }
 
 impl History {
@@ -70,11 +75,47 @@ impl History {
             config,
             entries: VecDeque::new(),
             next_id: 1,
+            evicted: Vec::new(),
         }
     }
 
     pub fn config(&self) -> HistoryConfig {
         self.config
+    }
+
+    /// Changes the limits; drops the oldest unpinned entries if needed.
+    pub fn set_config(&mut self, config: HistoryConfig) {
+        self.config = config;
+        self.enforce_limit();
+    }
+
+    /// Restores entries loaded from storage (any order). Ids are kept.
+    pub fn restore(&mut self, mut entries: Vec<Entry>) {
+        entries.sort_by(|a, b| b.copied_at_ms.cmp(&a.copied_at_ms).then(b.id.cmp(&a.id)));
+        self.next_id = self
+            .next_id
+            .max(entries.iter().map(|e| e.id + 1).max().unwrap_or(1));
+        self.entries = entries.into();
+        self.enforce_limit();
+    }
+
+    /// Ids of entries that the size limit dropped since the last call.
+    pub fn take_evicted(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.evicted)
+    }
+
+    fn enforce_limit(&mut self) {
+        let max = self.config.max_entries.max(1);
+        while self.entries.len() > max {
+            // Drop the oldest entry that is not pinned.
+            match self.entries.iter().rposition(|e| !e.pinned) {
+                Some(pos) => {
+                    let e = self.entries.remove(pos).expect("position is valid");
+                    self.evicted.push(e.id);
+                }
+                None => break,
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -131,6 +172,32 @@ impl History {
         self.push_inner(text, source_app, now_ms, Some(state))
     }
 
+    /// Records copied files (paths).
+    pub fn push_files(&mut self, paths: Vec<String>, source_app: Option<String>, now_ms: u64) -> PushOutcome {
+        let text = paths.join("\n");
+        if text.trim().is_empty() {
+            return PushOutcome::IgnoredEmpty;
+        }
+        self.insert(EntryKind::Files, text, None, source_app, now_ms, None)
+    }
+
+    /// Records a copied image.
+    pub fn push_image(&mut self, image: ImageData, source_app: Option<String>, now_ms: u64) -> PushOutcome {
+        if image.png.len() > self.config.max_image_bytes {
+            return PushOutcome::IgnoredTooLarge {
+                bytes: image.png.len(),
+            };
+        }
+        self.insert(
+            EntryKind::Image,
+            String::new(),
+            Some(image),
+            source_app,
+            now_ms,
+            None,
+        )
+    }
+
     fn push_inner(
         &mut self,
         text: String,
@@ -138,14 +205,34 @@ impl History {
         now_ms: u64,
         secret: Option<SecretState>,
     ) -> PushOutcome {
-        let text = Zeroizing::new(text);
+        let mut text = Zeroizing::new(text);
         if text.trim().is_empty() {
             return PushOutcome::IgnoredEmpty;
         }
         if !self.accepts_size(text.len()) {
             return PushOutcome::IgnoredTooLarge { bytes: text.len() };
         }
-        if let Some(pos) = self.entries.iter().position(|e| !e.is_wiped() && e.text == *text) {
+        let kind = EntryKind::classify(&text);
+        let owned = std::mem::take(&mut *text);
+        self.insert(kind, owned, None, source_app, now_ms, secret)
+    }
+
+    fn insert(
+        &mut self,
+        kind: EntryKind,
+        text: String,
+        image: Option<ImageData>,
+        source_app: Option<String>,
+        now_ms: u64,
+        secret: Option<SecretState>,
+    ) -> PushOutcome {
+        let text = Zeroizing::new(text);
+        let image_hash = image.as_ref().map(|i| i.hash.as_str());
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|e| e.same_content(kind, &text, image_hash))
+        {
             let mut entry = self.entries.remove(pos).expect("position is valid");
             entry.copied_at_ms = now_ms;
             if source_app.is_some() {
@@ -160,6 +247,10 @@ impl History {
                 }
                 (_, new) => new,
             };
+            // A secret is never pinned.
+            if entry.secret.is_some() {
+                entry.pinned = false;
+            }
             let id = entry.id;
             self.entries.push_front(entry);
             return PushOutcome::MovedToTop(id);
@@ -167,20 +258,46 @@ impl History {
 
         let id = self.next_id;
         self.next_id += 1;
-        let kind = EntryKind::classify(&text);
-        let mut owned = text;
+        let mut text = text;
         self.entries.push_front(Entry {
             id,
-            text: std::mem::take(&mut *owned),
+            text: std::mem::take(&mut *text),
             kind,
             source_app,
             copied_at_ms: now_ms,
             secret,
+            image,
+            pinned: false,
         });
-        while self.entries.len() > self.config.max_entries.max(1) {
-            self.entries.pop_back();
-        }
+        self.enforce_limit();
         PushOutcome::Added(id)
+    }
+
+    /// Pins or unpins an entry. Secrets cannot be pinned. Returns the new
+    /// state, or `None` if the entry does not exist or is a secret.
+    pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
+        let entry = self.get_mut(id).filter(|e| !e.is_secret())?;
+        entry.pinned = !entry.pinned;
+        let pinned = entry.pinned;
+        if !pinned {
+            self.enforce_limit();
+        }
+        Some(pinned)
+    }
+
+    /// Removes unpinned, non-secret entries older than `max_age_ms`.
+    /// Returns the removed ids.
+    pub fn prune_older_than(&mut self, max_age_ms: u64, now_ms: u64) -> Vec<u64> {
+        let cutoff = now_ms.saturating_sub(max_age_ms);
+        let mut removed = Vec::new();
+        self.entries.retain(|e| {
+            let keep = e.pinned || e.is_secret() || e.copied_at_ms >= cutoff;
+            if !keep {
+                removed.push(e.id);
+            }
+            keep
+        });
+        removed
     }
 
     /// Plain text of a live secret, for "hold to reveal". `None` for normal
@@ -300,8 +417,9 @@ impl History {
         }
     }
 
+    /// Removes everything except pinned entries.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.entries.retain(|e| e.pinned);
     }
 
     /// Filters and fuzzy-searches the history. An empty query keeps the
@@ -317,9 +435,14 @@ impl History {
             .filter(|(_, e)| !e.is_wiped())
             .filter_map(|(idx, e)| {
                 // Secret content is never searched; only its type name is.
-                let haystack = match &e.secret {
-                    Some(s) => s.kind.label(),
-                    None => e.text.as_str(),
+                let label;
+                let haystack = match (&e.secret, e.kind) {
+                    (Some(s), _) => s.kind.label(),
+                    (None, EntryKind::Image) => {
+                        label = format!("Bild {}", e.title());
+                        label.as_str()
+                    }
+                    (None, _) => e.text.as_str(),
                 };
                 fuzzy_score(query, haystack).map(|s| (s, idx, e))
             })
@@ -337,6 +460,7 @@ mod tests {
         History::new(HistoryConfig {
             max_entries,
             max_entry_bytes: 64,
+            max_image_bytes: 1024,
         })
     }
 
@@ -591,6 +715,110 @@ mod tests {
         h.push("c".into(), Some("keepassxc.exe".into()), 3);
         assert_eq!(h.remove_from_app("KEEPASSXC.EXE"), 2);
         assert_eq!(titles(&h), ["b"]);
+    }
+
+    fn img(seed: u8) -> ImageData {
+        ImageData {
+            width: 2,
+            height: 1,
+            png: vec![seed; 10],
+            thumb_png: vec![seed; 4],
+            hash: format!("hash{seed}"),
+        }
+    }
+
+    #[test]
+    fn images_dedupe_by_hash() {
+        let mut h = history(10);
+        let PushOutcome::Added(a) = h.push_image(img(1), None, 1) else {
+            panic!()
+        };
+        assert_eq!(h.push_image(img(1), None, 2), PushOutcome::MovedToTop(a));
+        assert!(matches!(h.push_image(img(2), None, 3), PushOutcome::Added(_)));
+        // empty text must not collide with images
+        assert_eq!(h.len(), 2);
+        let mut big = img(3);
+        big.png = vec![0; 2000];
+        assert_eq!(
+            h.push_image(big, None, 4),
+            PushOutcome::IgnoredTooLarge { bytes: 2000 }
+        );
+        assert_eq!(h.get(a).unwrap().title(), "Bild 2 × 1");
+        assert_eq!(h.search("bild", Filter::Images, 10).len(), 2);
+    }
+
+    #[test]
+    fn files_are_recorded_and_filtered() {
+        let mut h = history(10);
+        h.push("C:\\a.txt".into(), None, 1);
+        let PushOutcome::Added(f) = h.push_files(vec!["C:\\a.txt".into()], Some("explorer.exe".into()), 2)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            h.len(),
+            2,
+            "text and files with the same path are different entries"
+        );
+        assert_eq!(h.search("", Filter::Files, 10)[0].id, f);
+        assert_eq!(h.push_files(vec![], None, 3), PushOutcome::IgnoredEmpty);
+    }
+
+    #[test]
+    fn pinned_entries_survive_limit_and_clear() {
+        let mut h = history(2);
+        let PushOutcome::Added(a) = h.push("a".into(), None, 1) else {
+            panic!()
+        };
+        assert_eq!(h.toggle_pin(a), Some(true));
+        h.push("b".into(), None, 2);
+        h.push("c".into(), None, 3);
+        assert_eq!(titles(&h), ["c", "a"]);
+        assert_eq!(h.take_evicted().len(), 1);
+        assert!(h.take_evicted().is_empty());
+        assert_eq!(h.search("", Filter::Pinned, 10).len(), 1);
+        h.clear();
+        assert_eq!(titles(&h), ["a"]);
+        assert_eq!(h.toggle_pin(a), Some(false));
+        let s = add_secret(&mut h, "Xk9#mQ2!vL", 5, None);
+        assert_eq!(h.toggle_pin(s), None, "secrets cannot be pinned");
+    }
+
+    #[test]
+    fn prune_by_age_keeps_pinned_and_secrets() {
+        let mut h = history(10);
+        let PushOutcome::Added(old) = h.push("old".into(), None, 1_000) else {
+            panic!()
+        };
+        let PushOutcome::Added(pinned) = h.push("pinned".into(), None, 1_000) else {
+            panic!()
+        };
+        h.toggle_pin(pinned);
+        add_secret(&mut h, "Xk9#mQ2!vL", 1_000, None);
+        h.push("new".into(), None, 9_000);
+        assert_eq!(h.prune_older_than(5_000, 10_000), vec![old]);
+        assert_eq!(h.len(), 3);
+    }
+
+    #[test]
+    fn restore_orders_and_continues_ids() {
+        let mut h = history(10);
+        let mk = |id, t: &str, at| Entry {
+            id,
+            text: t.into(),
+            kind: EntryKind::Text,
+            source_app: None,
+            copied_at_ms: at,
+            secret: None,
+            image: None,
+            pinned: false,
+        };
+        h.restore(vec![mk(3, "x", 10), mk(7, "y", 30), mk(5, "z", 20)]);
+        assert_eq!(titles(&h), ["y", "z", "x"]);
+        let PushOutcome::Added(id) = h.push("new".into(), None, 40) else {
+            panic!()
+        };
+        assert_eq!(id, 8);
     }
 
     #[test]

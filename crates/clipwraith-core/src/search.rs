@@ -16,6 +16,9 @@ pub enum Filter {
     All,
     Text,
     Links,
+    Images,
+    Files,
+    Pinned,
 }
 
 impl Filter {
@@ -24,6 +27,9 @@ impl Filter {
             Filter::All => true,
             Filter::Text => entry.kind == EntryKind::Text,
             Filter::Links => entry.kind == EntryKind::Link,
+            Filter::Images => entry.kind == EntryKind::Image,
+            Filter::Files => entry.kind == EntryKind::Files,
+            Filter::Pinned => entry.pinned,
         }
     }
 }

@@ -8,16 +8,38 @@ use crate::secret::SecretKind;
 /// Maximum number of characters sent to the UI as the row title.
 pub const TITLE_MAX_CHARS: usize = 300;
 
-/// What kind of content an entry holds. Milestone 1 only records text, which
-/// is split into plain text and links so the "Links" filter works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// What kind of content an entry holds. Text is split into plain text and
+/// links so the "Links" filter works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryKind {
     Text,
     Link,
+    Image,
+    Files,
 }
 
 impl EntryKind {
+    /// Stable id used in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EntryKind::Text => "text",
+            EntryKind::Link => "link",
+            EntryKind::Image => "image",
+            EntryKind::Files => "files",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s {
+            "text" => Some(EntryKind::Text),
+            "link" => Some(EntryKind::Link),
+            "image" => Some(EntryKind::Image),
+            "files" => Some(EntryKind::Files),
+            _ => None,
+        }
+    }
+
     /// Classifies a piece of copied text.
     pub fn classify(text: &str) -> Self {
         if is_link(text.trim()) {
@@ -47,10 +69,24 @@ pub struct SecretState {
     pub wiped_at_ms: Option<u64>,
 }
 
-/// A recorded clipboard entry, kept in memory only.
+/// A copied image, stored as PNG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    pub width: u32,
+    pub height: u32,
+    pub png: Vec<u8>,
+    /// Small PNG preview for the list (at most [`crate::image::THUMB_MAX`] px).
+    pub thumb_png: Vec<u8>,
+    /// SHA-256 of the pixels (hex), used to de-duplicate.
+    pub hash: String,
+}
+
+/// A recorded clipboard entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: u64,
+    /// The text; for [`EntryKind::Files`] the paths, one per line; empty for
+    /// images.
     pub text: String,
     pub kind: EntryKind,
     /// Executable name of the app that put the text on the clipboard, e.g. `Code.exe`.
@@ -59,6 +95,10 @@ pub struct Entry {
     pub copied_at_ms: u64,
     /// `Some` for detected secrets.
     pub secret: Option<SecretState>,
+    /// `Some` for [`EntryKind::Image`].
+    pub image: Option<ImageData>,
+    /// Pinned entries are never dropped by limits or "clear history".
+    pub pinned: bool,
 }
 
 impl Drop for Entry {
@@ -81,9 +121,37 @@ impl Entry {
 
     /// A short, single-line title for the list row. Masked for secrets.
     pub fn title(&self) -> String {
-        match &self.secret {
-            Some(s) => s.masked.clone(),
-            None => make_title(&self.text),
+        if let Some(s) = &self.secret {
+            return s.masked.clone();
+        }
+        match (&self.kind, &self.image) {
+            (EntryKind::Image, Some(img)) => format!("Bild {} × {}", img.width, img.height),
+            (EntryKind::Files, _) => {
+                let names: Vec<&str> = self.file_paths().map(file_name).collect();
+                make_title(&names.join(", "))
+            }
+            _ => make_title(&self.text),
+        }
+    }
+
+    /// Paths of a [`EntryKind::Files`] entry.
+    pub fn file_paths(&self) -> impl Iterator<Item = &str> {
+        self.text.lines().filter(|l| !l.is_empty())
+    }
+
+    /// True if `other` holds the same content (used to de-duplicate).
+    pub fn same_content(&self, kind: EntryKind, text: &str, image_hash: Option<&str>) -> bool {
+        if self.is_wiped() {
+            return false;
+        }
+        match (self.kind, kind) {
+            (EntryKind::Image, EntryKind::Image) => {
+                self.image.as_ref().map(|i| i.hash.as_str()) == image_hash
+            }
+            (EntryKind::Image, _) | (_, EntryKind::Image) => false,
+            (EntryKind::Files, EntryKind::Files) => self.text == text,
+            (EntryKind::Files, _) | (_, EntryKind::Files) => false,
+            _ => self.text == text,
         }
     }
 
@@ -99,20 +167,39 @@ impl Entry {
             wiped: s.wiped_at_ms.is_some(),
         });
         let is_secret = secret.is_some();
+        let is_text = matches!(self.kind, EntryKind::Text | EntryKind::Link);
         EntryView {
             id: self.id,
             title: self.title(),
             kind: self.kind,
             source_app: self.source_app.clone(),
             copied_at_ms: self.copied_at_ms,
-            line_count: if is_secret {
+            line_count: if is_secret || !is_text {
                 1
             } else {
                 self.text.lines().count().max(1)
             },
-            char_count: if is_secret { 0 } else { self.text.chars().count() },
-            looks_like_code: is_secret || looks_like_code(&self.text),
+            char_count: if is_secret || !is_text {
+                0
+            } else {
+                self.text.chars().count()
+            },
+            looks_like_code: is_secret || (is_text && looks_like_code(&self.text)),
             secret,
+            pinned: self.pinned,
+            thumbnail: self.image.as_ref().map(|i| {
+                format!(
+                    "data:image/png;base64,{}",
+                    crate::transform::base64_encode(&i.thumb_png)
+                )
+            }),
+            image_width: self.image.as_ref().map(|i| i.width),
+            image_height: self.image.as_ref().map(|i| i.height),
+            file_count: if self.kind == EntryKind::Files {
+                self.file_paths().count()
+            } else {
+                0
+            },
         }
     }
 }
@@ -142,6 +229,22 @@ pub struct EntryView {
     pub char_count: usize,
     pub looks_like_code: bool,
     pub secret: Option<SecretView>,
+    pub pinned: bool,
+    /// `data:` URL of the image preview.
+    pub thumbnail: Option<String>,
+    pub image_width: Option<u32>,
+    pub image_height: Option<u32>,
+    pub file_count: usize,
+}
+
+/// Last path component of a Windows or Unix path.
+pub fn file_name(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(path)
 }
 
 /// First non-blank line, whitespace collapsed, cut to [`TITLE_MAX_CHARS`].
@@ -268,6 +371,8 @@ mod tests {
             source_app: Some("notepad.exe".into()),
             copied_at_ms: 1,
             secret: None,
+            image: None,
+            pinned: false,
         };
         let v = e.view();
         assert_eq!(v.line_count, 3);
@@ -291,6 +396,8 @@ mod tests {
                 kept: false,
                 wiped_at_ms: None,
             }),
+            image: None,
+            pinned: false,
         };
         let v = e.view();
         assert_eq!(v.title, "••••••••et");
@@ -299,6 +406,46 @@ mod tests {
         let s = v.secret.unwrap();
         assert_eq!(s.label, "Passwort");
         assert!(!s.wiped);
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(file_name("C:\\Users\\a\\b.txt"), "b.txt");
+        assert_eq!(file_name("C:\\Users\\folder\\"), "folder");
+        assert_eq!(file_name("/tmp/x"), "x");
+        assert_eq!(file_name("plain"), "plain");
+    }
+
+    #[test]
+    fn files_title_and_view() {
+        let e = Entry {
+            id: 1,
+            text: "C:\\a\\one.txt\nC:\\b\\two.png".into(),
+            kind: EntryKind::Files,
+            source_app: Some("explorer.exe".into()),
+            copied_at_ms: 1,
+            secret: None,
+            image: None,
+            pinned: true,
+        };
+        let v = e.view();
+        assert_eq!(v.title, "one.txt, two.png");
+        assert_eq!(v.file_count, 2);
+        assert!(v.pinned);
+        assert!(!v.looks_like_code);
+    }
+
+    #[test]
+    fn kind_ids_roundtrip() {
+        for k in [
+            EntryKind::Text,
+            EntryKind::Link,
+            EntryKind::Image,
+            EntryKind::Files,
+        ] {
+            assert_eq!(EntryKind::from_str_opt(k.as_str()), Some(k));
+        }
+        assert_eq!(EntryKind::from_str_opt("x"), None);
     }
 
     #[test]

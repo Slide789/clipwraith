@@ -59,9 +59,41 @@ impl SecretTimeout {
     }
 }
 
+/// Where the popup opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupPosition {
+    #[default]
+    Cursor,
+    Center,
+}
+
+pub const DEFAULT_HOTKEY: &str = "ctrl+shift+v";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    // --- General
+    pub popup_hotkey: String,
+    pub popup_position: PopupPosition,
+    /// Start with Windows (mirrors the autostart registry entry).
+    pub autostart: bool,
+    /// Remove tracking parameters (utm_*, fbclid, …) from copied links.
+    pub clean_links: bool,
+    // --- Storage
+    /// Keep the (non-secret) history in the encrypted database.
+    pub save_history: bool,
+    pub max_entries: usize,
+    /// Texts above this size (MB) are not recorded.
+    pub max_text_mb: u32,
+    /// Images above this size (MB, as PNG) are not recorded.
+    pub max_image_mb: u32,
+    /// Entries older than this are removed (0 = keep forever). Pinned
+    /// entries are always kept.
+    pub retention_days: u32,
+    pub record_images: bool,
+    pub record_files: bool,
+    // --- Secrets
     /// Secret protection on/off. Off means secrets are recorded like normal
     /// text (still never written to disk in later milestones).
     pub detect_secrets: bool,
@@ -79,6 +111,17 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            popup_hotkey: DEFAULT_HOTKEY.to_string(),
+            popup_position: PopupPosition::default(),
+            autostart: false,
+            clean_links: true,
+            save_history: true,
+            max_entries: 200,
+            max_text_mb: 1,
+            max_image_mb: 16,
+            retention_days: 0,
+            record_images: true,
+            record_files: true,
             detect_secrets: true,
             secret_timeout: SecretTimeout::default(),
             remove_from_windows_history: true,
@@ -102,8 +145,31 @@ impl Settings {
         serde_json::to_string_pretty(self).expect("settings serialize")
     }
 
-    /// Trims and de-duplicates the excluded apps (case-insensitive).
+    /// Limits for the in-memory history.
+    pub fn history_config(&self) -> crate::HistoryConfig {
+        crate::HistoryConfig {
+            max_entries: self.max_entries,
+            max_entry_bytes: self.max_text_mb as usize * 1024 * 1024,
+            max_image_bytes: self.max_image_mb as usize * 1024 * 1024,
+        }
+    }
+
+    /// Retention in milliseconds, `None` = forever.
+    pub fn retention_ms(&self) -> Option<u64> {
+        (self.retention_days > 0).then(|| u64::from(self.retention_days) * 86_400_000)
+    }
+
+    /// Clamps values into sane ranges, trims and de-duplicates the excluded
+    /// apps (case-insensitive).
     pub fn normalize(&mut self) {
+        self.max_entries = self.max_entries.clamp(10, 5000);
+        self.max_text_mb = self.max_text_mb.clamp(1, 64);
+        self.max_image_mb = self.max_image_mb.clamp(1, 64);
+        self.retention_days = self.retention_days.min(3650);
+        self.popup_hotkey = self.popup_hotkey.trim().to_lowercase();
+        if self.popup_hotkey.is_empty() {
+            self.popup_hotkey = DEFAULT_HOTKEY.to_string();
+        }
         let mut seen = std::collections::HashSet::new();
         self.excluded_apps = self
             .excluded_apps
@@ -186,6 +252,21 @@ mod tests {
     fn normalize_dedupes() {
         let s = Settings::from_json(r#"{"excludedApps":[" a.exe ","A.EXE","","b"]}"#).unwrap();
         assert_eq!(s.excluded_apps, ["a.exe", "b"]);
+    }
+
+    #[test]
+    fn clamps_and_limits() {
+        let s =
+            Settings::from_json(r#"{"maxEntries":1,"maxTextMb":0,"retentionDays":30,"popupHotkey":"  "}"#)
+                .unwrap();
+        assert_eq!(s.max_entries, 10);
+        assert_eq!(s.max_text_mb, 1);
+        assert_eq!(s.popup_hotkey, DEFAULT_HOTKEY);
+        assert_eq!(s.retention_ms(), Some(30 * 86_400_000));
+        assert_eq!(Settings::default().retention_ms(), None);
+        let c = s.history_config();
+        assert_eq!(c.max_entries, 10);
+        assert_eq!(c.max_entry_bytes, 1024 * 1024);
     }
 
     #[test]
