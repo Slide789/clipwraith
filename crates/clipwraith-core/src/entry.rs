@@ -1,6 +1,9 @@
 //! A single clipboard history entry.
 
 use serde::Serialize;
+use zeroize::Zeroize;
+
+use crate::secret::SecretKind;
 
 /// Maximum number of characters sent to the UI as the row title.
 pub const TITLE_MAX_CHARS: usize = 300;
@@ -25,7 +28,26 @@ impl EntryKind {
     }
 }
 
-/// A recorded clipboard entry, kept in memory only (Milestone 1).
+/// Secret state of an entry. Secret entries live in RAM only: they are
+/// never written to disk, logged or searched by content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretState {
+    pub kind: SecretKind,
+    /// Masked form, e.g. `ghp_••••••••3f2a`.
+    pub masked: String,
+    /// When the secret was (last) copied.
+    pub detected_at_ms: u64,
+    /// When it is wiped from the clipboard and the history. `None` = never
+    /// (timeout "Nie" or "Behalten").
+    pub expires_at_ms: Option<u64>,
+    /// The user chose "Behalten".
+    pub kept: bool,
+    /// Set once the secret has been wiped. The entry then only shows a
+    /// placeholder for a few seconds; its text is already zeroed.
+    pub wiped_at_ms: Option<u64>,
+}
+
+/// A recorded clipboard entry, kept in memory only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: u64,
@@ -35,27 +57,76 @@ pub struct Entry {
     pub source_app: Option<String>,
     /// Unix time in milliseconds of the (latest) copy.
     pub copied_at_ms: u64,
+    /// `Some` for detected secrets.
+    pub secret: Option<SecretState>,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        // Overwrite secret text before the memory is freed.
+        if self.secret.is_some() {
+            self.text.zeroize();
+        }
+    }
 }
 
 impl Entry {
-    /// A short, single-line title for the list row.
-    pub fn title(&self) -> String {
-        make_title(&self.text)
+    pub fn is_secret(&self) -> bool {
+        self.secret.is_some()
     }
 
-    /// Lightweight projection that is sent to the frontend.
+    pub fn is_wiped(&self) -> bool {
+        self.secret.as_ref().is_some_and(|s| s.wiped_at_ms.is_some())
+    }
+
+    /// A short, single-line title for the list row. Masked for secrets.
+    pub fn title(&self) -> String {
+        match &self.secret {
+            Some(s) => s.masked.clone(),
+            None => make_title(&self.text),
+        }
+    }
+
+    /// Lightweight projection that is sent to the frontend. Never contains
+    /// the full text, and for secrets nothing but the masked form.
     pub fn view(&self) -> EntryView {
+        let secret = self.secret.as_ref().map(|s| SecretView {
+            kind: s.kind,
+            label: s.kind.label(),
+            detected_at_ms: s.detected_at_ms,
+            expires_at_ms: s.expires_at_ms,
+            kept: s.kept,
+            wiped: s.wiped_at_ms.is_some(),
+        });
+        let is_secret = secret.is_some();
         EntryView {
             id: self.id,
             title: self.title(),
             kind: self.kind,
             source_app: self.source_app.clone(),
             copied_at_ms: self.copied_at_ms,
-            line_count: self.text.lines().count().max(1),
-            char_count: self.text.chars().count(),
-            looks_like_code: looks_like_code(&self.text),
+            line_count: if is_secret {
+                1
+            } else {
+                self.text.lines().count().max(1)
+            },
+            char_count: if is_secret { 0 } else { self.text.chars().count() },
+            looks_like_code: is_secret || looks_like_code(&self.text),
+            secret,
         }
     }
+}
+
+/// Secret part of [`EntryView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretView {
+    pub kind: SecretKind,
+    pub label: &'static str,
+    pub detected_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub kept: bool,
+    pub wiped: bool,
 }
 
 /// What the popup needs to draw one row. Never contains the full text.
@@ -70,6 +141,7 @@ pub struct EntryView {
     pub line_count: usize,
     pub char_count: usize,
     pub looks_like_code: bool,
+    pub secret: Option<SecretView>,
 }
 
 /// First non-blank line, whitespace collapsed, cut to [`TITLE_MAX_CHARS`].
@@ -195,11 +267,38 @@ mod tests {
             kind: EntryKind::Text,
             source_app: Some("notepad.exe".into()),
             copied_at_ms: 1,
+            secret: None,
         };
         let v = e.view();
         assert_eq!(v.line_count, 3);
         assert_eq!(v.char_count, 6);
         assert_eq!(v.title, "a");
+    }
+
+    #[test]
+    fn secret_view_is_masked() {
+        let e = Entry {
+            id: 1,
+            text: "line1\nhunter2-secret".into(),
+            kind: EntryKind::Text,
+            source_app: None,
+            copied_at_ms: 1,
+            secret: Some(SecretState {
+                kind: SecretKind::Password,
+                masked: "••••••••et".into(),
+                detected_at_ms: 1,
+                expires_at_ms: Some(120_001),
+                kept: false,
+                wiped_at_ms: None,
+            }),
+        };
+        let v = e.view();
+        assert_eq!(v.title, "••••••••et");
+        assert_eq!(v.char_count, 0);
+        assert_eq!(v.line_count, 1);
+        let s = v.secret.unwrap();
+        assert_eq!(s.label, "Passwort");
+        assert!(!s.wiped);
     }
 
     #[test]

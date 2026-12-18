@@ -30,9 +30,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
+use zeroize::Zeroizing;
+
 use super::wide;
 
-type Callback = Box<dyn Fn(String, Option<String>)>;
+/// Callback: text, source app, and whether the source marked it sensitive.
+type Callback = Box<dyn Fn(String, Option<String>, bool)>;
 
 thread_local! {
     /// Callback of the listener thread; only touched on that thread.
@@ -48,10 +51,11 @@ static LISTENER_HWND: AtomicIsize = AtomicIsize::new(0);
 const OPEN_ATTEMPTS: u32 = 8;
 
 /// Starts the listener on its own thread. `on_text` receives every copied
-/// text together with the executable name of the source app.
+/// text together with the executable name of the source app and whether the
+/// source asked to keep it out of clipboard history (password managers).
 pub fn start_clipboard_listener<F>(on_text: F) -> Result<(), String>
 where
-    F: Fn(String, Option<String>) + Send + 'static,
+    F: Fn(String, Option<String>, bool) + Send + 'static,
 {
     thread::Builder::new()
         .name("clipboard-listener".into())
@@ -182,13 +186,10 @@ fn on_clipboard_update(hwnd: HWND) {
             eprintln!("clipboard busy, update skipped");
             return;
         };
-        // Clipboard history opt-outs (e.g. from password managers). Until the
-        // secret protection of Milestone 2 exists they are not recorded.
-        if format_dword_is_zero(w!("CanIncludeInClipboardHistory"))
-            || format_dword_is_zero(w!("CanUploadToCloudClipboard"))
-        {
-            return;
-        }
+        // Clipboard history opt-outs (e.g. from password managers): the
+        // content is treated as a secret.
+        let marked_sensitive = format_dword_is_zero(w!("CanIncludeInClipboardHistory"))
+            || format_dword_is_zero(w!("CanUploadToCloudClipboard"));
         let Ok(handle) = GetClipboardData(CF_UNICODETEXT.0 as u32) else {
             return;
         };
@@ -213,7 +214,7 @@ fn on_clipboard_update(hwnd: HWND) {
         let source_app = source_pid.and_then(process_name);
         ON_TEXT.with(|cb| {
             if let Some(cb) = cb.borrow().as_ref() {
-                cb(text, source_app);
+                cb(text, source_app, marked_sensitive);
             }
         });
     }
@@ -273,28 +274,86 @@ pub(super) fn process_name(pid: u32) -> Option<String> {
     }
 }
 
-/// Replaces the clipboard content with `text`.
-pub fn write_clipboard_text(text: &str) -> Result<(), String> {
-    let data = wide(text);
-    let byte_len = data.len() * std::mem::size_of::<u16>();
+/// Replaces the clipboard content with `text`. With `sensitive` the content
+/// is marked so that Windows clipboard history (Win+V), cloud clipboard and
+/// other clipboard tools leave it alone.
+pub fn write_clipboard_text(text: &str, sensitive: bool) -> Result<(), String> {
+    let data = Zeroizing::new(wide(text));
     let _guard = OpenClipboardGuard::open(listener_hwnd())
         .ok_or("Die Zwischenablage ist gerade von einer anderen App gesperrt.")?;
-    // SAFETY: clipboard is open; the allocation is handed to the system on
+    // SAFETY: clipboard is open; allocations are handed to the system on
     // success and freed by us on failure.
     unsafe {
         EmptyClipboard().map_err(|e| e.to_string())?;
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|e| e.to_string())?;
-        let dst = GlobalLock(hmem) as *mut u16;
+        set_clipboard_bytes(CF_UNICODETEXT.0 as u32, as_bytes(&data))?;
+        if sensitive {
+            let zero = 0u32.to_ne_bytes();
+            let _ = set_clipboard_bytes(registered_format(w!("CanIncludeInClipboardHistory")), &zero);
+            let _ = set_clipboard_bytes(registered_format(w!("CanUploadToCloudClipboard")), &zero);
+            let _ = set_clipboard_bytes(
+                registered_format(w!("ExcludeClipboardContentFromMonitorProcessing")),
+                &zero,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn as_bytes(data: &[u16]) -> &[u8] {
+    // SAFETY: u16 has no padding; the byte view covers the same memory.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
+}
+
+/// Copies `bytes` into a movable global block and puts it on the (open)
+/// clipboard.
+unsafe fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
+    // SAFETY: the clipboard is open (caller); the block is ours until
+    // SetClipboardData succeeds.
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)).map_err(|e| e.to_string())?;
+        let dst = GlobalLock(hmem) as *mut u8;
         if dst.is_null() {
             let _ = GlobalFree(Some(hmem));
             return Err("Speicher für die Zwischenablage nicht verfügbar".into());
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
         let _ = GlobalUnlock(hmem);
-        if let Err(e) = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hmem.0))) {
+        if let Err(e) = SetClipboardData(format, Some(HANDLE(hmem.0))) {
             let _ = GlobalFree(Some(hmem));
             return Err(e.to_string());
         }
     }
     Ok(())
+}
+
+/// Empties the clipboard, but only if it still holds exactly `text`.
+/// Returns true if it was cleared.
+pub fn clear_clipboard_if(text: &str) -> bool {
+    let Some(_guard) = OpenClipboardGuard::open(listener_hwnd()) else {
+        eprintln!("clipboard busy, secret not cleared yet");
+        return false;
+    };
+    // SAFETY: clipboard is open; the data handle is only read while locked.
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+            return false;
+        }
+        let Ok(handle) = GetClipboardData(CF_UNICODETEXT.0 as u32) else {
+            return false;
+        };
+        let hglobal = HGLOBAL(handle.0);
+        let bytes = GlobalSize(hglobal);
+        let ptr = GlobalLock(hglobal) as *const u16;
+        if ptr.is_null() {
+            return false;
+        }
+        let units = std::slice::from_raw_parts(ptr, bytes / 2);
+        let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+        let same = units[..len].iter().copied().eq(text.encode_utf16());
+        let _ = GlobalUnlock(hglobal);
+        if same {
+            return EmptyClipboard().is_ok();
+        }
+        false
+    }
 }

@@ -1,13 +1,20 @@
 //! Platform-independent core of Clipwraith.
 //!
 //! Everything in here compiles and is tested on every platform. The Windows
-//! specific parts (clipboard listener, paste, tray) live in the Tauri crate
-//! behind `#[cfg(windows)]` and only feed plain data into this crate.
+//! specific parts (clipboard listener, paste, tray, notifications) live in
+//! the Tauri crate behind `#[cfg(windows)]` and only feed plain data into
+//! this crate.
 
 pub mod entry;
 pub mod history;
+pub mod policy;
 pub mod search;
+pub mod secret;
+pub mod settings;
 
-pub use entry::{Entry, EntryKind, EntryView};
-pub use history::{History, HistoryConfig, PushOutcome};
+pub use entry::{Entry, EntryKind, EntryView, SecretState, SecretView};
+pub use history::{History, HistoryConfig, PushOutcome, WIPED_LINGER_MS, WipedSecret};
+pub use policy::{CopyInfo, IgnoreReason, NotSecretList, Verdict, evaluate};
 pub use search::{Filter, fuzzy_score};
+pub use secret::{Detection, DetectionSource, SecretKind, detect, detect_marked_sensitive};
+pub use settings::{SecretTimeout, Settings};

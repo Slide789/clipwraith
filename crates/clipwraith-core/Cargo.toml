@@ -1,6 +1,6 @@
 [package]
 name = "clipwraith-core"
-description = "Platform-independent logic for Clipwraith: history model and search."
+description = "Platform-independent logic for Clipwraith: history model, search and secret detection."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+regex = "1"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+zeroize = "1.9.2"
 
 [lints]
 workspace = true
