@@ -2,7 +2,7 @@ name: Memory benchmark
 
 # Measures RAM and idle CPU of the release build on Windows and fails when a
 # scenario uses more memory than its limit (see scripts/perf). Runs on pull
-# requests that touch the app, on pushes to perf/* branches and manually.
+# requests that touch the app and manually.
 # Results: job summary and the "memory-results" artifact.
 
 on:
@@ -11,8 +11,6 @@ on:
       runs:
         description: 'Runs to do (A popup, B settings, C history, D restart)'
         default: 'ABCDE'
-  push:
-    branches: ['perf/**']
   pull_request:
     paths:
       - 'src/**'
