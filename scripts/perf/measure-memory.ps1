@@ -12,7 +12,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$Texts = 150,
-    [int]$Images = 50
+    [int]$Images = 50,
+    # Which runs to do (A: popup, B: settings, C: history fill, D: restart with history).
+    [string]$Runs = 'ABCD'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +35,15 @@ public static class W {
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
     [DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h);
     [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
@@ -238,18 +249,22 @@ function Find-Window([int]$rootPid, [string]$pattern) {
     [IntPtr]::Zero
 }
 
-# Opens the settings the way a user does from the popup: Ctrl+, in the
-# focused popup.
+# Opens the settings the way a user does: the gear button at the bottom
+# right of the popup (Ctrl+, needs keyboard focus, which the CI desktop does
+# not reliably give).
 function Open-Settings([int]$rootPid) {
-    Open-Popup $rootPid
-    $popup = Find-Window $rootPid 'Clipwraith'
-    Send-Keys @(0x12)              # Alt tap lifts the foreground lock
-    [void][W]::SetForegroundWindow($popup)
-    Start-Sleep -Milliseconds 500
-    Send-Keys @(0x11, 0xBC)        # Ctrl + ,
-    for ($i = 0; $i -lt 20; $i++) {
-        Start-Sleep -Milliseconds 500
-        if ((Find-Window $rootPid 'Clipwraith*Einstellungen') -ne [IntPtr]::Zero) { Log 'settings open'; return }
+    foreach ($dy in @(17, 14, 20, 24)) {
+        if (-not (Get-PopupVisible $rootPid)) { Open-Popup $rootPid }
+        $popup = Find-Window $rootPid 'Clipwraith'
+        $r = New-Object W+RECT
+        [void][W]::GetWindowRect($popup, [ref]$r)
+        $x = $r.Right - 21; $y = $r.Bottom - $dy
+        Log "popup rect $($r.Left),$($r.Top)-$($r.Right),$($r.Bottom); clicking gear at $x,$y"
+        [W]::Click($x, $y)
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Milliseconds 500
+            if ((Find-Window $rootPid 'Clipwraith*Einstellungen') -ne [IntPtr]::Zero) { Log 'settings open'; return }
+        }
     }
     Log 'WARNING: settings window did not open'
     Show-Windows $rootPid
@@ -349,6 +364,7 @@ $meta = [pscustomobject]@{
 Log ($meta | Out-String)
 
 # Run A: as users run it (no DevTools), empty history.
+if ($Runs -match 'A') {
 Reset-Profile
 $app = Start-App
 Measure-Scenario 'A1 Leerlauf nach Start (nur Tray)' $app -settle 20 -cpuWindow 60
@@ -361,7 +377,10 @@ Trim-All $app
 Measure-Scenario 'A5 Wie A4, Working Set getrimmt' $app -settle 5 -note 'EmptyWorkingSet auf alle Prozesse; zeigt, was Windows bei Speicherdruck ohnehin freigibt'
 Stop-App $app
 
+}
+
 # Run B: settings window.
+if ($Runs -match 'B') {
 Reset-Profile
 $app = Start-App
 Measure-Scenario 'B1 Leerlauf nach Start (Wiederholung)' $app -settle 20
@@ -372,7 +391,10 @@ Measure-Scenario 'B3 Einstellungen geschlossen (10 s)' $app -settle 10
 Measure-Scenario 'B4 Einstellungen geschlossen (1 min)' $app -settle 50
 Stop-App $app
 
+}
+
 # Run C: larger history with images.
+if ($Runs -match 'C') {
 Reset-Profile
 $app = Start-App
 Start-Sleep -Seconds 15
@@ -384,12 +406,17 @@ Close-Popup $app
 Measure-Scenario 'C3 Popup geschlossen mit Historie (1 min)' $app -settle 60
 Stop-App $app
 
+}
+
 # Run D: restart with that history on disk (loaded into RAM at start).
+if ($Runs -match 'D') {
 $app = Start-App
 Measure-Scenario 'D1 Neustart, Historie aus Datenbank geladen' $app -settle 25 -cpuWindow 30
 Open-Popup $app
 Measure-Scenario 'D2 Popup offen nach Neustart' $app -settle 5
 Stop-App $app
+
+}
 
 # --- output ----------------------------------------------------------------------
 
