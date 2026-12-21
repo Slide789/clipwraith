@@ -1,0 +1,44 @@
+name: Memory benchmark
+
+# Measures RAM and idle CPU of the release build on Windows. Manual, or on
+# pushes to perf/* branches. Results: job summary and the "memory-results"
+# artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['perf/**']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  measure:
+    name: Measure (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build release exe
+        run: npx tauri build --ci --no-bundle
+      - name: Measure
+        shell: powershell
+        run: |
+          & .\scripts\perf\measure-memory.ps1 -Exe "$pwd\target\release\clipwraith.exe" -OutDir "$pwd\memory-results"
+          Get-Content memory-results\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: memory-results
+          path: memory-results/
+          if-no-files-found: warn
