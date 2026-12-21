@@ -105,6 +105,7 @@ pub fn show(app: &AppHandle, remember_focus: bool) {
                 l.creating = true;
                 drop(l);
                 create(app);
+                show_when_created(app);
             }
         }
     }
@@ -127,17 +128,7 @@ fn create(app: &AppHandle) {
             None => Err(tauri::Error::WindowNotFound),
         };
         match result {
-            Ok(win) => {
-                wire(&app, &win);
-                let pending = {
-                    let mut l = lifecycle();
-                    l.creating = false;
-                    std::mem::take(&mut l.pending_show)
-                };
-                if pending {
-                    present(&app, &win);
-                }
-            }
+            Ok(win) => wire(&app, &win),
             Err(e) => {
                 eprintln!("popup window could not be created: {e}");
                 let mut l = lifecycle();
@@ -145,6 +136,37 @@ fn create(app: &AppHandle) {
                 l.creating = false;
             }
         }
+    });
+}
+
+/// Waits (off the main thread) until the new window is registered, then
+/// shows it on the main thread. The window is registered before `build`
+/// returns, and `build` may wait for the hidden webview, so this does not
+/// wait for `build`.
+fn show_when_created(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while started.elapsed().as_secs() < 10 {
+            if window(&app).is_some() {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let pending = {
+                        let mut l = lifecycle();
+                        l.creating = false;
+                        std::mem::take(&mut l.pending_show)
+                    };
+                    if let (true, Some(win)) = (pending, window(&handle)) {
+                        present(&handle, &win);
+                    }
+                });
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut l = lifecycle();
+        l.creating = false;
+        l.pending_show = false;
     });
 }
 

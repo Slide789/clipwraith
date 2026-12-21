@@ -232,8 +232,11 @@ function Show-Windows([int]$rootPid) {
 function Open-Popup([int]$rootPid) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Process -FilePath $Exe | Out-Null
+    $seen = ''
     while ($sw.ElapsedMilliseconds -lt 15000) {
         Start-Sleep -Milliseconds 20
+        $now = ([W]::Windows($rootPid) | Where-Object { $_ -match '\|Clipwraith$' }) -join ', '
+        if ($now -ne $seen) { Log "  $($sw.ElapsedMilliseconds) ms: popup windows [$now]"; $seen = $now }
         if (Get-PopupVisible $rootPid) {
             $ms = $sw.ElapsedMilliseconds
             Log "popup visible after $ms ms"
