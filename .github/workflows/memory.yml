@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       runs:
-        description: 'Runs to do (A popup, B settings, C history, D restart)'
+        description: 'Runs to do (A popup, B settings, C history, D restart, E memory saver)'
         default: 'ABCDE'
   pull_request:
     paths:
