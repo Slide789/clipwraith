@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "clipwraith"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "clipwraith-core",
  "serde",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "clipwraith-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
