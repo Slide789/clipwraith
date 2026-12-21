@@ -12,6 +12,8 @@
     markNotSecret,
     onHistoryChanged,
     onPopupShown,
+    onPopupHidden,
+    popupReady,
     onStatusChanged,
     pasteEntry,
     revealSecret,
@@ -279,7 +281,24 @@
     if (e.key === ' ') endReveal();
   }
 
+  // While the popup is hidden it does no work at all: no list reloads on
+  // every copy and no countdown timer. Opening it reloads the list.
+  let visible = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  function onHidden() {
+    visible = false;
+    clearInterval(timer);
+    timer = undefined;
+    endReveal();
+  }
+
   async function onShown() {
+    visible = true;
+    now = Date.now();
+    clearInterval(timer);
+    // Every second, so secret countdowns tick.
+    timer = setInterval(() => (now = Date.now()), 1000);
     endReveal();
     query = '';
     filter = 'all';
@@ -293,14 +312,16 @@
 
   onMount(() => {
     const unlisten = [
-      onHistoryChanged(() => void refresh(entries[selected]?.id)),
+      onHistoryChanged(() => {
+        if (visible) void refresh(entries[selected]?.id);
+      }),
       onPopupShown(() => void onShown()),
+      onPopupHidden(onHidden),
       onStatusChanged((s) => (status = s)),
     ];
     void refresh();
     void getStatus().then((s) => (status = s));
-    // Every second, so secret countdowns tick.
-    const timer = setInterval(() => (now = Date.now()), 1000);
+    void Promise.all(unlisten).then(() => popupReady());
     const blur = () => endReveal();
     window.addEventListener('blur', blur);
     return () => {

@@ -49,6 +49,7 @@ export interface Settings {
   popupPosition: PopupPosition;
   autostart: boolean;
   cleanLinks: boolean;
+  memorySaver: boolean;
   saveHistory: boolean;
   maxEntries: number;
   maxTextMb: number;
@@ -86,6 +87,12 @@ export const onHistoryChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('history-changed', cb);
 
 export const onPopupShown = (cb: () => void): Promise<UnlistenFn> => listen('popup-shown', cb);
+
+export const onPopupHidden = (cb: () => void): Promise<UnlistenFn> => listen('popup-hidden', cb);
+
+/** Tells the app that the popup's listeners are ready (it may have been
+ * created just now to be shown). */
+export const popupReady = () => invoke<void>('popup_ready');
 
 export const revealSecret = (id: number) => invoke<string>('reveal_secret', { id });
 

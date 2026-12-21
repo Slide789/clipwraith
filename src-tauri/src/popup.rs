@@ -1,6 +1,16 @@
 //! The popup window: shown at the mouse cursor, hidden on Esc or focus loss.
+//!
+//! While hidden, WebView2 is asked to use as little memory as possible. With
+//! the memory saver on, the window is closed completely after a few minutes
+//! hidden and created again (from `tauri.conf.json`) when it is needed.
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+
+use clipwraith_core::MEMORY_SAVER_IDLE_SECS;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 use crate::platform;
 use crate::state::AppState;
@@ -8,18 +18,47 @@ use crate::state::AppState;
 pub const LABEL: &str = "popup";
 /// Event that tells the frontend to reset search and selection.
 pub const EVENT_SHOWN: &str = "popup-shown";
+/// Event that tells the frontend to stop all work until it is shown again.
+pub const EVENT_HIDDEN: &str = "popup-hidden";
 /// Gap between the cursor and the popup, in physical pixels.
 const CURSOR_GAP: i32 = 8;
+
+/// Where the popup window is in its life.
+struct Lifecycle {
+    /// Since when the popup is hidden (for the memory saver).
+    hidden_since: Option<Instant>,
+    /// The window is being created; show it once the page is ready.
+    pending_show: bool,
+    creating: bool,
+}
+
+static LIFECYCLE: Mutex<Lifecycle> = Mutex::new(Lifecycle {
+    hidden_since: None,
+    pending_show: false,
+    creating: false,
+});
+
+fn lifecycle() -> MutexGuard<'static, Lifecycle> {
+    LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
 }
 
-/// Wires up the popup window created from `tauri.conf.json`.
+/// Wires up the popup window created from `tauri.conf.json` at start.
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let Some(win) = window(app) else {
         return Err(tauri::Error::WindowNotFound);
     };
+    wire(app, &win);
+    // It starts hidden.
+    platform::set_webview_low_memory(&win, true);
+    lifecycle().hidden_since = Some(Instant::now());
+    Ok(())
+}
+
+fn wire(app: &AppHandle, win: &WebviewWindow) {
     let handle = app.clone();
     win.on_window_event(move |event| match event {
         WindowEvent::Focused(false) => hide(&handle),
@@ -29,7 +68,6 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         }
         _ => {}
     });
-    Ok(())
 }
 
 pub fn is_visible(app: &AppHandle) -> bool {
@@ -48,7 +86,6 @@ pub fn toggle(app: &AppHandle) {
 /// focused window becomes the paste target (hotkey); from the tray there is
 /// no meaningful target.
 pub fn show(app: &AppHandle, remember_focus: bool) {
-    let Some(win) = window(app) else { return };
     let target = if remember_focus {
         platform::foreground_window()
     } else {
@@ -56,10 +93,73 @@ pub fn show(app: &AppHandle, remember_focus: bool) {
     };
     app.state::<AppState>().set_previous_window(target);
 
+    match window(app) {
+        Some(win) => present(app, &win),
+        None => {
+            // Closed by the memory saver: create it again. It is shown as
+            // soon as its page reports ready (see `on_ready`).
+            let mut l = lifecycle();
+            l.pending_show = true;
+            if !l.creating {
+                l.creating = true;
+                drop(l);
+                create(app);
+            }
+        }
+    }
+}
+
+/// Creates the popup window from its `tauri.conf.json` entry, off the main
+/// thread (creating a WebView2 window there blocks on Windows).
+fn create(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == LABEL)
+            .cloned();
+        let result = match config {
+            Some(config) => WebviewWindowBuilder::from_config(&app, &config).and_then(|b| b.build()),
+            None => Err(tauri::Error::WindowNotFound),
+        };
+        match result {
+            Ok(win) => wire(&app, &win),
+            Err(e) => {
+                eprintln!("popup window could not be created: {e}");
+                let mut l = lifecycle();
+                l.pending_show = false;
+                l.creating = false;
+            }
+        }
+    });
+}
+
+/// The popup's page has its listeners ready. Shows a popup that was created
+/// to be shown.
+pub fn on_ready(app: &AppHandle) {
+    let pending = {
+        let mut l = lifecycle();
+        l.creating = false;
+        std::mem::take(&mut l.pending_show)
+    };
+    if !pending {
+        return;
+    }
+    if let Some(win) = window(app) {
+        present(app, &win);
+    }
+}
+
+fn present(app: &AppHandle, win: &WebviewWindow) {
+    platform::set_webview_low_memory(win, false);
+    lifecycle().hidden_since = None;
     if app.state::<AppState>().settings().popup_position == clipwraith_core::PopupPosition::Center {
         let _ = win.center();
     } else {
-        place_at_cursor(app, &win);
+        place_at_cursor(app, win);
     }
     let _ = win.show();
     let _ = win.unminimize();
@@ -68,8 +168,40 @@ pub fn show(app: &AppHandle, remember_focus: bool) {
 }
 
 pub fn hide(app: &AppHandle) {
-    if let Some(win) = window(app) {
-        let _ = win.hide();
+    lifecycle().pending_show = false;
+    let Some(win) = window(app) else { return };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let _ = win.hide();
+    let _ = win.emit(EVENT_HIDDEN, ());
+    platform::set_webview_low_memory(&win, true);
+    lifecycle().hidden_since = Some(Instant::now());
+}
+
+/// Memory saver: closes the popup completely once it has been hidden for
+/// [`MEMORY_SAVER_IDLE_SECS`]. Called every second.
+pub fn release_if_idle(app: &AppHandle) {
+    if !app.state::<AppState>().settings().memory_saver {
+        return;
+    }
+    let idle = {
+        let l = lifecycle();
+        !l.creating
+            && !l.pending_show
+            && l.hidden_since
+                .is_some_and(|t| t.elapsed().as_secs() >= MEMORY_SAVER_IDLE_SECS)
+    };
+    if !idle {
+        return;
+    }
+    let Some(win) = window(app) else { return };
+    if win.is_visible().unwrap_or(false) {
+        return;
+    }
+    lifecycle().hidden_since = None;
+    if let Err(e) = win.destroy() {
+        eprintln!("popup could not be closed: {e}");
     }
 }
 

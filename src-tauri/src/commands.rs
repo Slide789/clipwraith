@@ -248,6 +248,12 @@ pub fn get_app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     }
 }
 
+/// The popup's page is loaded and listening (see `popup::on_ready`).
+#[tauri::command]
+pub fn popup_ready(app: AppHandle) {
+    popup::on_ready(&app);
+}
+
 /// Must be async: creating a window inside a synchronous command blocks the
 /// main thread on Windows (WebView2), which left the window white.
 #[tauri::command]
