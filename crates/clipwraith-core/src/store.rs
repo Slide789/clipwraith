@@ -121,7 +121,9 @@ impl Store {
         Ok(store)
     }
 
-    /// Inserts or replaces an entry. Secret entries are refused.
+    /// Inserts or updates an entry. Secret entries are refused. An image
+    /// whose full PNG is no longer in memory (`png: None`) keeps the PNG that
+    /// is already stored.
     pub fn save(&self, e: &Entry) -> Result<(), StoreError> {
         if e.is_secret() {
             return Err(StoreError::Other("Secrets werden nie gespeichert".into()));
@@ -145,12 +147,25 @@ impl Store {
         };
         let content_blob = enc(&json, "content")?;
         let (png, thumb) = match &e.image {
-            Some(i) => (Some(enc(&i.png, "png")?), Some(enc(&i.thumb_png, "thumb")?)),
+            Some(i) => (
+                i.png.as_deref().map(|p| enc(p, "png")).transpose()?,
+                Some(enc(&i.thumb_png, "thumb")?),
+            ),
             None => (None, None),
         };
+        if e.image.as_ref().is_some_and(|i| i.png.is_none()) && !self.has_png(e.id)? {
+            return Err(StoreError::Other("Bild fehlt in der Datenbank".into()));
+        }
         self.conn.execute(
-            "INSERT OR REPLACE INTO entries (id, kind, copied_at, pinned, content, png, thumb)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO entries (id, kind, copied_at, pinned, content, png, thumb)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                 kind = excluded.kind,
+                 copied_at = excluded.copied_at,
+                 pinned = excluded.pinned,
+                 content = excluded.content,
+                 png = COALESCE(excluded.png, entries.png),
+                 thumb = excluded.thumb",
             params![
                 e.id as i64,
                 e.kind.as_str(),
@@ -162,6 +177,35 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    fn has_png(&self, id: u64) -> Result<bool, StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM entries WHERE id = ?1 AND png IS NOT NULL",
+                params![id as i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Reads the full PNG of an image entry.
+    pub fn load_png(&self, id: u64) -> Result<Vec<u8>, StoreError> {
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT png FROM entries WHERE id = ?1", params![id as i64], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        let blob = blob.ok_or_else(|| StoreError::Other("Bild nicht gefunden".into()))?;
+        let png = self
+            .cipher
+            .decrypt(&blob, &aad(id, "png"))
+            .map_err(|_| StoreError::Other("Bild lässt sich nicht entschlüsseln".into()))?;
+        Ok(png.to_vec())
     }
 
     pub fn delete(&self, ids: &[u64]) -> Result<(), StoreError> {
@@ -186,12 +230,13 @@ impl Store {
         Ok(())
     }
 
-    /// Loads all entries. Rows that fail to decrypt are skipped (and
-    /// counted in the second value).
+    /// Loads all entries. Images come without their full PNG (only the
+    /// preview); use [`Store::load_png`] when it is needed. Rows that fail to
+    /// decrypt are skipped (and counted in the second value).
     pub fn load(&self) -> Result<(Vec<Entry>, usize), StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, kind, copied_at, pinned, content, png, thumb FROM entries")?;
+            .prepare("SELECT id, kind, copied_at, pinned, content, png IS NOT NULL, thumb FROM entries")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)? as u64,
@@ -199,23 +244,15 @@ impl Store {
                 r.get::<_, i64>(2)? as u64,
                 r.get::<_, bool>(3)?,
                 r.get::<_, Vec<u8>>(4)?,
-                r.get::<_, Option<Vec<u8>>>(5)?,
+                r.get::<_, bool>(5)?,
                 r.get::<_, Option<Vec<u8>>>(6)?,
             ))
         })?;
         let mut out = Vec::new();
         let mut broken = 0;
         for row in rows {
-            let (id, kind, copied_at, pinned, content, png, thumb) = row?;
-            match self.decode(
-                id,
-                &kind,
-                copied_at,
-                pinned,
-                &content,
-                png.as_deref(),
-                thumb.as_deref(),
-            ) {
+            let (id, kind, copied_at, pinned, content, has_png, thumb) = row?;
+            match self.decode(id, &kind, copied_at, pinned, &content, has_png, thumb.as_deref()) {
                 Some(e) => out.push(e),
                 None => broken += 1,
             }
@@ -231,17 +268,17 @@ impl Store {
         copied_at: u64,
         pinned: bool,
         content: &[u8],
-        png: Option<&[u8]>,
+        has_png: bool,
         thumb: Option<&[u8]>,
     ) -> Option<Entry> {
         let kind = EntryKind::from_str_opt(kind)?;
         let json = self.cipher.decrypt(content, &aad(id, "content")).ok()?;
         let c: StoredContent = serde_json::from_slice(&json).ok()?;
-        let image = match (c.image, png, thumb) {
-            (Some(meta), Some(png), Some(thumb)) => Some(ImageData {
+        let image = match (c.image, has_png, thumb) {
+            (Some(meta), true, Some(thumb)) => Some(ImageData {
                 width: meta.width,
                 height: meta.height,
-                png: self.cipher.decrypt(png, &aad(id, "png")).ok()?.to_vec(),
+                png: None,
                 thumb_png: self.cipher.decrypt(thumb, &aad(id, "thumb")).ok()?.to_vec(),
                 hash: meta.hash,
             }),
@@ -317,7 +354,7 @@ mod tests {
         img.image = Some(ImageData {
             width: 2,
             height: 1,
-            png: vec![1, 2, 3],
+            png: Some(vec![1, 2, 3]),
             thumb_png: vec![4],
             hash: "abc".into(),
         });
@@ -327,7 +364,24 @@ mod tests {
         let (mut loaded, broken) = s.load().unwrap();
         loaded.sort_by_key(|e| e.id);
         assert_eq!(broken, 0);
-        assert_eq!(loaded, vec![entry(1, "hello"), pinned.clone(), img.clone()]);
+        // Images come back without the full PNG; it is read on demand.
+        let mut img_loaded = img.clone();
+        img_loaded.image.as_mut().unwrap().png = None;
+        assert_eq!(
+            loaded,
+            vec![entry(1, "hello"), pinned.clone(), img_loaded.clone()]
+        );
+        assert_eq!(s.load_png(3).unwrap(), vec![1, 2, 3]);
+
+        // Saving the entry again without its PNG keeps the stored one.
+        let mut moved = img_loaded.clone();
+        moved.copied_at_ms = 999;
+        s.save(&moved).unwrap();
+        assert_eq!(s.load_png(3).unwrap(), vec![1, 2, 3]);
+        // ...but an image without PNG cannot be saved as a new row.
+        let mut orphan = img_loaded.clone();
+        orphan.id = 4;
+        assert!(s.save(&orphan).is_err());
 
         s.delete(&[1]).unwrap();
         assert_eq!(s.load().unwrap().0.len(), 2);

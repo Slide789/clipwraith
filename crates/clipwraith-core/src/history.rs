@@ -131,6 +131,34 @@ impl History {
         self.entries.iter()
     }
 
+    /// Frees the full image of an entry once it is safely on disk. Only the
+    /// preview stays in memory. Returns whether anything was freed.
+    pub fn offload_image(&mut self, id: u64) -> bool {
+        match self.get_mut(id).and_then(|e| e.image.as_mut()) {
+            Some(img) if img.png.is_some() => {
+                img.png = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts a full image back into memory (before the database is deleted).
+    pub fn restore_image(&mut self, id: u64, png: Vec<u8>) {
+        if let Some(img) = self.get_mut(id).and_then(|e| e.image.as_mut()) {
+            img.png = Some(png);
+        }
+    }
+
+    /// Ids of image entries whose full image is only on disk.
+    pub fn offloaded_images(&self) -> Vec<u64> {
+        self.entries
+            .iter()
+            .filter(|e| e.image.as_ref().is_some_and(|i| i.png.is_none()))
+            .map(|e| e.id)
+            .collect()
+    }
+
     pub fn get(&self, id: u64) -> Option<&Entry> {
         self.entries.iter().find(|e| e.id == id)
     }
@@ -183,10 +211,9 @@ impl History {
 
     /// Records a copied image.
     pub fn push_image(&mut self, image: ImageData, source_app: Option<String>, now_ms: u64) -> PushOutcome {
-        if image.png.len() > self.config.max_image_bytes {
-            return PushOutcome::IgnoredTooLarge {
-                bytes: image.png.len(),
-            };
+        let bytes = image.png.as_ref().map_or(0, Vec::len);
+        if bytes > self.config.max_image_bytes {
+            return PushOutcome::IgnoredTooLarge { bytes };
         }
         self.insert(
             EntryKind::Image,
@@ -729,10 +756,30 @@ mod tests {
         ImageData {
             width: 2,
             height: 1,
-            png: vec![seed; 10],
+            png: Some(vec![seed; 10]),
             thumb_png: vec![seed; 4],
             hash: format!("hash{seed}"),
         }
+    }
+
+    #[test]
+    fn offloaded_images_keep_preview_and_can_be_restored() {
+        let mut h = history(10);
+        let PushOutcome::Added(id) = h.push_image(img(1), None, 1) else {
+            panic!()
+        };
+        assert!(h.offloaded_images().is_empty());
+        assert!(h.offload_image(id));
+        assert!(!h.offload_image(id));
+        let e = h.get(id).unwrap().image.as_ref().unwrap();
+        assert_eq!(e.png, None);
+        assert_eq!(e.thumb_png, vec![1; 4]);
+        assert_eq!(h.offloaded_images(), vec![id]);
+        // Copying the same image again moves the entry, it stays offloaded.
+        assert_eq!(h.push_image(img(1), None, 2), PushOutcome::MovedToTop(id));
+        h.restore_image(id, vec![1; 10]);
+        assert_eq!(h.get(id).unwrap().image.as_ref().unwrap().png, Some(vec![1; 10]));
+        assert!(h.offloaded_images().is_empty());
     }
 
     #[test]
@@ -746,7 +793,7 @@ mod tests {
         // empty text must not collide with images
         assert_eq!(h.len(), 2);
         let mut big = img(3);
-        big.png = vec![0; 2000];
+        big.png = Some(vec![0; 2000]);
         assert_eq!(
             h.push_image(big, None, 4),
             PushOutcome::IgnoredTooLarge { bytes: 2000 }

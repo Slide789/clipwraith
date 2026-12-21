@@ -266,7 +266,7 @@ pub fn image_data(img: &Rgba) -> Result<ImageData, String> {
     Ok(ImageData {
         width: img.width,
         height: img.height,
-        png: encode_png(img)?,
+        png: Some(encode_png(img)?),
         thumb_png: encode_png(&thumbnail(img, THUMB_MAX))?,
         hash: pixel_hash(img),
     })
