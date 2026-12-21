@@ -32,6 +32,7 @@ public static class W {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h);
     [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
@@ -59,8 +60,6 @@ public static class W {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $results = New-Object System.Collections.ArrayList
-$cdpPort = 9333
-$cdpScript = Join-Path $PSScriptRoot 'cdp.mjs'
 $appId = 'io.github.slide789.clipwraith'
 $cores = [Environment]::ProcessorCount
 
@@ -179,14 +178,9 @@ function Reset-Profile {
     }
 }
 
-function Start-App([switch]$Debug) {
-    if ($Debug) {
-        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$cdpPort"
-    } else {
-        Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
-    }
+function Start-App {
     $p = Start-Process -FilePath $Exe -PassThru
-    Log "started clipwraith pid $($p.Id)$(if ($Debug) { ' (DevTools port on)' })"
+    Log "started clipwraith pid $($p.Id)"
     $p.Id
 }
 
@@ -223,41 +217,50 @@ function Open-Popup([int]$rootPid) {
     Show-Windows $rootPid
 }
 
+function Send-Keys([byte[]]$keys) {
+    foreach ($k in $keys) { [W]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }
+    [array]::Reverse($keys)
+    foreach ($k in $keys) { [W]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
+}
+
 # Closes the popup with the global hotkey Ctrl+Shift+V (toggle).
-function Close-Popup([int]$rootPid, [switch]$Debug) {
-    [W]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
-    [W]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
-    [W]::keybd_event(0x56, 0, 0, [UIntPtr]::Zero)
-    [W]::keybd_event(0x56, 0, 2, [UIntPtr]::Zero)
-    [W]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
-    [W]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+function Close-Popup([int]$rootPid) {
+    Send-Keys @(0x11, 0x10, 0x56)
     Start-Sleep -Seconds 1
-    if (Get-PopupVisible $rootPid) {
-        Log 'hotkey did not hide the popup'
-        if ($Debug) {
-            node $cdpScript $cdpPort popup "window.__TAURI_INTERNALS__.invoke('hide_popup')"
-            Start-Sleep -Seconds 1
-        }
-    }
     Log "popup visible after close: $(Get-PopupVisible $rootPid)"
 }
 
-function Open-Settings {
-    node $cdpScript $cdpPort popup "window.__TAURI_INTERNALS__.invoke('open_settings')"
-    if ($LASTEXITCODE -ne 0) { Log 'WARNING: open_settings via DevTools failed' }
+function Find-Window([int]$rootPid, [string]$pattern) {
+    foreach ($w in [W]::Windows($rootPid)) {
+        $parts = $w.Split('|', 3)
+        if ($parts[2] -like $pattern) { return [IntPtr][long]$parts[0] }
+    }
+    [IntPtr]::Zero
+}
+
+# Opens the settings the way a user does from the popup: Ctrl+, in the
+# focused popup.
+function Open-Settings([int]$rootPid) {
+    Open-Popup $rootPid
+    $popup = Find-Window $rootPid 'Clipwraith'
+    Send-Keys @(0x12)              # Alt tap lifts the foreground lock
+    [void][W]::SetForegroundWindow($popup)
+    Start-Sleep -Milliseconds 500
+    Send-Keys @(0x11, 0xBC)        # Ctrl + ,
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 500
+        if ((Find-Window $rootPid 'Clipwraith*Einstellungen') -ne [IntPtr]::Zero) { Log 'settings open'; return }
+    }
+    Log 'WARNING: settings window did not open'
+    Show-Windows $rootPid
 }
 
 function Close-Settings([int]$rootPid) {
-    foreach ($w in [W]::Windows($rootPid)) {
-        $parts = $w.Split('|', 3)
-        if ($parts[2] -like 'Clipwraith*Einstellungen') {
-            [void][W]::PostMessage([IntPtr][long]$parts[0], 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
-            Log 'settings: WM_CLOSE sent'
-            return
-        }
-    }
-    Log 'WARNING: settings window not found'
-    Show-Windows $rootPid
+    $h = Find-Window $rootPid 'Clipwraith*Einstellungen'
+    if ($h -eq [IntPtr]::Zero) { Log 'WARNING: settings window not found'; Show-Windows $rootPid; return }
+    [void][W]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    Start-Sleep -Seconds 2
+    Log "settings window still there: $((Find-Window $rootPid 'Clipwraith*Einstellungen') -ne [IntPtr]::Zero)"
 }
 
 function Trim-All([int]$rootPid) {
@@ -358,11 +361,11 @@ Trim-All $app
 Measure-Scenario 'A5 Wie A4, Working Set getrimmt' $app -settle 5 -note 'EmptyWorkingSet auf alle Prozesse; zeigt, was Windows bei Speicherdruck ohnehin freigibt'
 Stop-App $app
 
-# Run B: settings window (needs DevTools to open it, which costs a little memory).
+# Run B: settings window.
 Reset-Profile
-$app = Start-App -Debug
-Measure-Scenario 'B1 Leerlauf mit DevTools-Port (Referenz)' $app -settle 20
-Open-Settings
+$app = Start-App
+Measure-Scenario 'B1 Leerlauf nach Start (Wiederholung)' $app -settle 20
+Open-Settings $app
 Measure-Scenario 'B2 Einstellungen offen' $app -settle 8
 Close-Settings $app
 Measure-Scenario 'B3 Einstellungen geschlossen (10 s)' $app -settle 10
@@ -418,3 +421,4 @@ foreach ($r in $results) {
 }
 $md.ToString() | Set-Content -Encoding UTF8 (Join-Path $OutDir 'results.md')
 Log 'done'
+exit 0
