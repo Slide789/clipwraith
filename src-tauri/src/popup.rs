@@ -30,12 +30,15 @@ struct Lifecycle {
     /// The window is being created; show it once the page is ready.
     pending_show: bool,
     creating: bool,
+    /// The page of the current window has loaded (see `on_ready`).
+    page_ready: bool,
 }
 
 static LIFECYCLE: Mutex<Lifecycle> = Mutex::new(Lifecycle {
     hidden_since: None,
     pending_show: false,
     creating: false,
+    page_ready: false,
 });
 
 fn lifecycle() -> MutexGuard<'static, Lifecycle> {
@@ -103,6 +106,7 @@ pub fn show(app: &AppHandle, remember_focus: bool) {
             l.pending_show = true;
             if !l.creating {
                 l.creating = true;
+                l.page_ready = false;
                 drop(l);
                 create(app);
                 show_when_created(app);
@@ -139,30 +143,37 @@ fn create(app: &AppHandle) {
     });
 }
 
-/// Waits (off the main thread) until the new window is registered, then
-/// shows it on the main thread. The window is registered before `build`
-/// returns, and `build` may wait for the hidden webview, so this does not
-/// wait for `build`.
+/// Shows a window created by the memory saver. While its webview is still
+/// being set up, Windows/WebView2 may hide the window again, so this keeps
+/// showing it (from a helper thread, on the main thread) until it is visible
+/// and its page has loaded, or the user hid it in the meantime.
 fn show_when_created(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let started = Instant::now();
         while started.elapsed().as_secs() < 10 {
-            if window(&app).is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let Some(win) = window(&app) else { continue };
+            let (pending, ready) = {
+                let l = lifecycle();
+                (l.pending_show, l.page_ready)
+            };
+            if !pending {
+                break;
+            }
+            let visible = win.is_visible().unwrap_or(false);
+            if visible && ready {
+                lifecycle().pending_show = false;
+                break;
+            }
+            if !visible {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
-                    let pending = {
-                        let mut l = lifecycle();
-                        l.creating = false;
-                        std::mem::take(&mut l.pending_show)
-                    };
-                    if let (true, Some(win)) = (pending, window(&handle)) {
+                    if let Some(win) = window(&handle) {
                         present(&handle, &win);
                     }
                 });
-                return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut l = lifecycle();
         l.creating = false;
@@ -174,6 +185,7 @@ fn show_when_created(app: &AppHandle) {
 /// already visible: a popup created by the memory saver is shown before its
 /// page has loaded, so the page missed the "shown" event.
 pub fn on_ready(app: &AppHandle) -> bool {
+    lifecycle().page_ready = true;
     is_visible(app)
 }
 
@@ -192,11 +204,11 @@ fn present(app: &AppHandle, win: &WebviewWindow) {
 }
 
 pub fn hide(app: &AppHandle) {
-    lifecycle().pending_show = false;
     let Some(win) = window(app) else { return };
     if !win.is_visible().unwrap_or(false) {
         return;
     }
+    lifecycle().pending_show = false;
     let _ = win.hide();
     let _ = win.emit(EVENT_HIDDEN, ());
     platform::set_webview_low_memory(&win, true);
