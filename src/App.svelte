@@ -321,7 +321,11 @@
     ];
     void refresh();
     void getStatus().then((s) => (status = s));
-    void Promise.all(unlisten).then(() => popupReady());
+    void Promise.all(unlisten)
+      .then(() => popupReady())
+      .then((shown) => {
+        if (shown) void onShown();
+      });
     const blur = () => endReveal();
     window.addEventListener('blur', blur);
     return () => {

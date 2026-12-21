@@ -96,8 +96,9 @@ pub fn show(app: &AppHandle, remember_focus: bool) {
     match window(app) {
         Some(win) => present(app, &win),
         None => {
-            // Closed by the memory saver: create it again. It is shown as
-            // soon as its page reports ready (see `on_ready`).
+            // Closed by the memory saver: create it again and show it as
+            // soon as the window exists (its page may still be loading, see
+            // `on_ready`).
             let mut l = lifecycle();
             l.pending_show = true;
             if !l.creating {
@@ -126,7 +127,17 @@ fn create(app: &AppHandle) {
             None => Err(tauri::Error::WindowNotFound),
         };
         match result {
-            Ok(win) => wire(&app, &win),
+            Ok(win) => {
+                wire(&app, &win);
+                let pending = {
+                    let mut l = lifecycle();
+                    l.creating = false;
+                    std::mem::take(&mut l.pending_show)
+                };
+                if pending {
+                    present(&app, &win);
+                }
+            }
             Err(e) => {
                 eprintln!("popup window could not be created: {e}");
                 let mut l = lifecycle();
@@ -137,20 +148,11 @@ fn create(app: &AppHandle) {
     });
 }
 
-/// The popup's page has its listeners ready. Shows a popup that was created
-/// to be shown.
-pub fn on_ready(app: &AppHandle) {
-    let pending = {
-        let mut l = lifecycle();
-        l.creating = false;
-        std::mem::take(&mut l.pending_show)
-    };
-    if !pending {
-        return;
-    }
-    if let Some(win) = window(app) {
-        present(app, &win);
-    }
+/// The popup's page has its listeners ready. Returns whether the window is
+/// already visible: a popup created by the memory saver is shown before its
+/// page has loaded, so the page missed the "shown" event.
+pub fn on_ready(app: &AppHandle) -> bool {
+    is_visible(app)
 }
 
 fn present(app: &AppHandle, win: &WebviewWindow) {

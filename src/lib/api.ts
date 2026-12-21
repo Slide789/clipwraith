@@ -90,9 +90,10 @@ export const onPopupShown = (cb: () => void): Promise<UnlistenFn> => listen('pop
 
 export const onPopupHidden = (cb: () => void): Promise<UnlistenFn> => listen('popup-hidden', cb);
 
-/** Tells the app that the popup's listeners are ready (it may have been
- * created just now to be shown). */
-export const popupReady = () => invoke<void>('popup_ready');
+/** Tells the app that the popup's listeners are ready. True if the popup is
+ * already visible (created just now by the memory saver and shown while the
+ * page was still loading). */
+export const popupReady = () => invoke<boolean>('popup_ready');
 
 export const revealSecret = (id: number) => invoke<string>('reveal_secret', { id });
 

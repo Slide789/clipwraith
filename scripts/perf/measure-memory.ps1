@@ -18,7 +18,7 @@ param(
     [string]$Runs = 'ABCDE',
     # Fail when a scenario's total private working set (MB) is above its
     # limit. Keys are scenario prefixes.
-    [hashtable]$Limits = @{ 'A1' = 75; 'C1' = 120; 'D1' = 110; 'E1' = 20 }
+    [hashtable]$Limits = @{ 'A1' = 45; 'C1' = 60; 'D1' = 50; 'E1' = 10 }
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +76,7 @@ public static class W {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $results = New-Object System.Collections.ArrayList
 $script:openTimes = @()
+$script:failures = @()
 $script:lastScenario = 'start'
 $script:dbSizeMB = 0
 $appId = 'io.github.slide789.clipwraith'
@@ -241,6 +242,7 @@ function Open-Popup([int]$rootPid) {
         }
     }
     Log 'WARNING: popup did not become visible'
+    $script:failures += "Popup did not open (after $($script:lastScenario))"
     Show-Windows $rootPid
 }
 
@@ -450,7 +452,7 @@ Stop-App $app
 
 # --- output ----------------------------------------------------------------------
 
-$failures = @()
+$failures = @($script:failures)
 foreach ($r in $results) {
     foreach ($key in $Limits.Keys) {
         if ($r.Scenario.StartsWith("$key ") -and $r.PrivateWsMB -gt $Limits[$key]) {
