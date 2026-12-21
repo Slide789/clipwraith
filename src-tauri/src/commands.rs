@@ -27,16 +27,24 @@ enum Payload {
 
 fn take_payload(app: &AppHandle, id: u64) -> Result<Payload, String> {
     let state = app.state::<AppState>();
+    let is_image = state.history().get(id).map(|e| e.kind) == Some(EntryKind::Image);
+    // Read outside the history lock: the full image may come from disk.
+    let image = if is_image {
+        Some(storage::image_png(app, id)?)
+    } else {
+        None
+    };
     let payload = {
         let mut history = state.history();
         let entry = history.get(id).ok_or("Eintrag nicht gefunden")?;
         if entry.is_wiped() {
             return Err("Dieses Secret wurde bereits gelöscht".into());
         }
-        let payload = match entry.kind {
-            EntryKind::Image => Payload::Image(entry.image.as_ref().ok_or("Bild fehlt")?.png.clone()),
-            EntryKind::Files => Payload::Files(entry.file_paths().map(str::to_string).collect()),
-            _ => Payload::Text(Zeroizing::new(entry.text.clone()), entry.is_secret()),
+        let payload = match (entry.kind, image) {
+            (EntryKind::Image, Some(png)) => Payload::Image(png),
+            (EntryKind::Image, None) => return Err("Bild fehlt".into()),
+            (EntryKind::Files, _) => Payload::Files(entry.file_paths().map(str::to_string).collect()),
+            (_, _) => Payload::Text(Zeroizing::new(entry.text.clone()), entry.is_secret()),
         };
         history.touch(id, now_ms());
         payload
@@ -238,6 +246,12 @@ pub fn get_app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
         stored: state.store().is_some(),
         entry_count: state.history().len(),
     }
+}
+
+/// The popup's page is loaded and listening (see `popup::on_ready`).
+#[tauri::command]
+pub fn popup_ready(app: AppHandle) -> bool {
+    popup::on_ready(&app)
 }
 
 /// Must be async: creating a window inside a synchronous command blocks the

@@ -114,10 +114,19 @@ fn open_inner(app: &AppHandle, load: bool) {
     *state.store() = Some(store);
 }
 
-/// Switches saving off: deletes the database and the key.
+/// Switches saving off: deletes the database and the key. Full images that
+/// were only on disk are read back into memory first, so the history in
+/// the popup stays complete.
 pub fn disable(app: &AppHandle) {
     let state = app.state::<AppState>();
     if let Some(store) = state.store().take() {
+        let ids = state.history().offloaded_images();
+        for id in ids {
+            match store.load_png(id) {
+                Ok(png) => state.history().restore_image(id, png),
+                Err(e) => eprintln!("image {id} could not be read back: {e}"),
+            }
+        }
         let _ = store.wipe_all();
     }
     if let Some(dir) = data_dir(app) {
@@ -131,7 +140,7 @@ pub fn disable(app: &AppHandle) {
 }
 
 /// Saves the entry (if it exists and is no secret) and removes entries the
-/// size limit dropped.
+/// size limit dropped. A saved image keeps only its preview in memory.
 pub fn persist(app: &AppHandle, id: u64) {
     let state = app.state::<AppState>();
     let (entry, evicted) = {
@@ -139,19 +148,47 @@ pub fn persist(app: &AppHandle, id: u64) {
         let entry = history.get(id).filter(|e| !e.is_secret()).cloned();
         (entry, history.take_evicted())
     };
-    let store = state.store();
-    let Some(store) = store.as_ref() else { return };
-    if let Some(entry) = entry {
-        if let Err(e) = store.save(&entry) {
-            eprintln!("could not save entry: {e}");
+    let saved_image = {
+        let store = state.store();
+        let Some(store) = store.as_ref() else { return };
+        if !evicted.is_empty() {
+            let _ = store.delete(&evicted);
         }
-    } else {
-        // A secret or a removed entry must not stay on disk.
-        let _ = store.delete(&[id]);
+        match entry {
+            Some(entry) => match store.save(&entry) {
+                Ok(()) => entry.image.is_some(),
+                Err(e) => {
+                    eprintln!("could not save entry: {e}");
+                    false
+                }
+            },
+            None => {
+                // A secret or a removed entry must not stay on disk.
+                let _ = store.delete(&[id]);
+                false
+            }
+        }
+    };
+    if saved_image {
+        state.history().offload_image(id);
     }
-    if !evicted.is_empty() {
-        let _ = store.delete(&evicted);
+}
+
+/// The full PNG of an image entry: from memory, or from the database when
+/// only the preview is kept in memory.
+pub fn image_png(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
+    let state = app.state::<AppState>();
+    {
+        let history = state.history();
+        let entry = history.get(id).ok_or("Eintrag nicht gefunden")?;
+        let image = entry.image.as_ref().ok_or("Bild fehlt")?;
+        if let Some(png) = &image.png {
+            return Ok(png.clone());
+        }
     }
+    let store = state.store();
+    let store = store.as_ref().ok_or("Bild ist nicht mehr gespeichert")?;
+    store.load_png(id).map_err(|e| e.to_string())
 }
 
 pub fn delete(app: &AppHandle, ids: &[u64]) {
@@ -179,11 +216,18 @@ pub fn sync_all(app: &AppHandle) {
             history.take_evicted(),
         )
     };
+    let mut saved_images = Vec::new();
     if let Some(store) = state.store().as_ref() {
         let _ = store.delete(&evicted);
         for e in &entries {
-            let _ = store.save(e);
+            if store.save(e).is_ok() && e.image.is_some() {
+                saved_images.push(e.id);
+            }
         }
+    }
+    let mut history = state.history();
+    for id in saved_images {
+        history.offload_image(id);
     }
 }
 

@@ -69,6 +69,9 @@ pub enum PopupPosition {
 }
 
 pub const DEFAULT_HOTKEY: &str = "ctrl+shift+v";
+/// How long the popup stays loaded after it was hidden, with the memory
+/// saver on.
+pub const MEMORY_SAVER_IDLE_SECS: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -80,6 +83,11 @@ pub struct Settings {
     pub autostart: bool,
     /// Remove tracking parameters (utm_*, fbclid, …) from copied links.
     pub clean_links: bool,
+    /// Memory saver: the popup is closed completely after
+    /// [`MEMORY_SAVER_IDLE_SECS`] hidden and created again when needed.
+    /// Saves the WebView2 memory while idle; opening then takes a moment
+    /// longer.
+    pub memory_saver: bool,
     // --- Storage
     /// Keep the (non-secret) history in the encrypted database.
     pub save_history: bool,
@@ -115,6 +123,7 @@ impl Default for Settings {
             popup_position: PopupPosition::default(),
             autostart: false,
             clean_links: true,
+            memory_saver: false,
             save_history: true,
             max_entries: 200,
             max_text_mb: 1,

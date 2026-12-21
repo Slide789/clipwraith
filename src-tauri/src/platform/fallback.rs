@@ -64,3 +64,5 @@ pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
 pub fn unprotect(data: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     Ok(zeroize::Zeroizing::new(data.to_vec()))
 }
+
+pub fn set_webview_low_memory(_win: &tauri::WebviewWindow, _low: bool) {}

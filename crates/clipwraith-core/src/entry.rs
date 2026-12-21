@@ -74,7 +74,10 @@ pub struct SecretState {
 pub struct ImageData {
     pub width: u32,
     pub height: u32,
-    pub png: Vec<u8>,
+    /// The full image as PNG. `None` once it is in the encrypted database:
+    /// only the preview stays in memory, the full image is read from disk
+    /// when it is pasted.
+    pub png: Option<Vec<u8>>,
     /// Small PNG preview for the list (at most [`crate::image::THUMB_MAX`] px).
     pub thumb_png: Vec<u8>,
     /// SHA-256 of the pixels (hex), used to de-duplicate.

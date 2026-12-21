@@ -47,6 +47,10 @@ after a while, without ever blocking normal copy and paste.
 - **Link cleaning**: tracking parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed on copy
 - Excluded apps, incognito mode, autostart, retention (1–90 days or forever), size limits
 - Settings window: Allgemein, Hotkeys, Secrets, Ausgeschlossene Apps, Speicher, Über
+- **Light on memory**: about 50 MB while idle in the tray, a few MB with the
+  optional memory saver (Sparmodus). Images are kept in memory only as small
+  previews; the full image is read from the encrypted database when pasted.
+  A [benchmark](.github/workflows/memory.yml) checks this on every change.
 
 <p align="center">
   <img src="docs/screenshots/settings-secrets.png" width="720" alt="Settings window, Secrets page">

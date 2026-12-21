@@ -153,6 +153,19 @@
         </div>
         <div class="card">
           <div class="label">
+            Sparmodus<span>
+              Schließt das Popup nach 5 Minuten ohne Nutzung ganz. Im Hintergrund braucht Clipwraith
+              dann nur wenige MB, das nächste Öffnen dauert aber einen Moment länger.
+            </span>
+          </div>
+          <Toggle
+            label="Sparmodus"
+            checked={settings.memorySaver}
+            onchange={(v) => update((s) => (s.memorySaver = v))}
+          />
+        </div>
+        <div class="card">
+          <div class="label">
             Inkognito-Modus<span>Pausiert die Aufzeichnung komplett.</span>
           </div>
           <Toggle

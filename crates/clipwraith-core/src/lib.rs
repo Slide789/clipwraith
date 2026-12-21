@@ -21,6 +21,6 @@ pub use history::{History, HistoryConfig, PushOutcome, WIPED_LINGER_MS, WipedSec
 pub use policy::{CopyInfo, IgnoreReason, NotSecretList, Verdict, evaluate};
 pub use search::{Filter, fuzzy_score};
 pub use secret::{Detection, DetectionSource, SecretKind, detect, detect_marked_sensitive};
-pub use settings::{DEFAULT_HOTKEY, PopupPosition, SecretTimeout, Settings};
+pub use settings::{DEFAULT_HOTKEY, MEMORY_SAVER_IDLE_SECS, PopupPosition, SecretTimeout, Settings};
 pub use store::{Store, StoreError};
 pub use transform::{Transform, clean_url};

@@ -36,6 +36,7 @@ pub fn run() {
             commands::delete_entry,
             commands::clear_history,
             commands::hide_popup,
+            commands::popup_ready,
             commands::toggle_pin,
             commands::reveal_secret,
             commands::keep_secret,

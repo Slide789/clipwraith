@@ -223,6 +223,7 @@ pub fn start_timer(app: &AppHandle) {
                 apply_settings_change(&app, &old);
             }
             tick(&app);
+            popup::release_if_idle(&app);
             if seconds % 60 == 0 {
                 apply_retention(&app);
             }
