@@ -13,8 +13,12 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$Texts = 150,
     [int]$Images = 50,
-    # Which runs to do (A: popup, B: settings, C: history fill, D: restart with history).
-    [string]$Runs = 'ABCD'
+    # Which runs to do (A: popup, B: settings, C: history fill, D: restart
+    # with history, E: memory saver).
+    [string]$Runs = 'ABCDE',
+    # Fail when a scenario's total private working set (MB) is above its
+    # limit. Keys are scenario prefixes.
+    [hashtable]$Limits = @{ 'A1' = 75; 'C1' = 120; 'D1' = 110; 'E1' = 20 }
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +75,9 @@ public static class W {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $results = New-Object System.Collections.ArrayList
+$script:openTimes = @()
+$script:lastScenario = 'start'
+$script:dbSizeMB = 0
 $appId = 'io.github.slide789.clipwraith'
 $cores = [Environment]::ProcessorCount
 
@@ -175,6 +182,7 @@ function Measure-Scenario([string]$name, [int]$rootPid, [int]$settle = 15, [int]
         Detail       = $rows
     }
     [void]$results.Add($entry)
+    $script:lastScenario = $name
     Log ("  total: WS {0} MB, private WS {1} MB, private bytes {2} MB, {3} processes{4}" -f `
         $entry.WorkingSetMB, $entry.PrivateWsMB, $entry.PrivateMB, $entry.Processes,
         $(if ($cpu) { ", CPU $($cpu.PercentOneCore) % of one core" } else { '' }))
@@ -218,11 +226,19 @@ function Show-Windows([int]$rootPid) {
 }
 
 # Opens the popup the way a user's second start does (single instance).
+# Returns the milliseconds until the popup was visible (includes starting the
+# second process, about the same every time).
 function Open-Popup([int]$rootPid) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Process -FilePath $Exe | Out-Null
-    for ($i = 0; $i -lt 20; $i++) {
-        Start-Sleep -Milliseconds 500
-        if (Get-PopupVisible $rootPid) { Log 'popup visible'; return }
+    while ($sw.ElapsedMilliseconds -lt 15000) {
+        Start-Sleep -Milliseconds 20
+        if (Get-PopupVisible $rootPid) {
+            $ms = $sw.ElapsedMilliseconds
+            Log "popup visible after $ms ms"
+            $script:openTimes += , [pscustomobject]@{ Scenario = $script:lastScenario; Ms = $ms }
+            return
+        }
     }
     Log 'WARNING: popup did not become visible'
     Show-Windows $rootPid
@@ -418,9 +434,32 @@ Stop-App $app
 
 }
 
+# Run E: memory saver on. The popup closes after 5 minutes hidden.
+if ($Runs -match 'E') {
+Reset-Profile
+New-Item -ItemType Directory -Force -Path "$env:APPDATA\$appId" | Out-Null
+'{"memorySaver": true}' | Set-Content -Encoding ASCII "$env:APPDATA\$appId\settings.json"
+$app = Start-App
+Measure-Scenario 'E0 Sparmodus an, direkt nach Start' $app -settle 20
+Measure-Scenario 'E1 Sparmodus an, Popup nach 5 Min. geschlossen' $app -settle 300 -cpuWindow 30
+Open-Popup $app
+Measure-Scenario 'E2 Sparmodus an, Popup wieder offen' $app -settle 5
+Close-Popup $app
+Stop-App $app
+}
+
 # --- output ----------------------------------------------------------------------
 
-$out = [pscustomobject]@{ Meta = $meta; DbSizeMB = $script:dbSizeMB; Results = $results }
+$failures = @()
+foreach ($r in $results) {
+    foreach ($key in $Limits.Keys) {
+        if ($r.Scenario.StartsWith("$key ") -and $r.PrivateWsMB -gt $Limits[$key]) {
+            $failures += "$($r.Scenario): $($r.PrivateWsMB) MB > $($Limits[$key]) MB"
+        }
+    }
+}
+
+$out = [pscustomobject]@{ Meta = $meta; DbSizeMB = $script:dbSizeMB; Results = $results; OpenTimes = $script:openTimes; Failures = $failures }
 $out | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 (Join-Path $OutDir 'results.json')
 
 $md = New-Object System.Text.StringBuilder
@@ -433,6 +472,18 @@ $md = New-Object System.Text.StringBuilder
 foreach ($r in $results) {
     $cpu = if ($r.Cpu) { "$($r.Cpu.PercentOneCore) ($($r.Cpu.WindowSec) s)" } else { '' }
     [void]$md.AppendLine("| $($r.Scenario) | $($r.Processes) | $($r.PrivateWsMB) | $($r.WorkingSetMB) | $($r.PrivateMB) | $($r.AppPrivateWsMB) | $($r.AppPrivateMB) | $cpu |")
+}
+[void]$md.AppendLine('')
+[void]$md.AppendLine('**Popup opening time** (second start until the window is visible)')
+[void]$md.AppendLine('')
+foreach ($t in $script:openTimes) { [void]$md.AppendLine("- after $($t.Scenario): $($t.Ms) ms") }
+[void]$md.AppendLine('')
+$limitText = ($Limits.Keys | Sort-Object | ForEach-Object { "$_ <= $($Limits[$_]) MB" }) -join ', '
+if ($failures.Count -gt 0) {
+    [void]$md.AppendLine("**Limits exceeded** ($limitText):")
+    foreach ($f in $failures) { [void]$md.AppendLine("- $f") }
+} else {
+    [void]$md.AppendLine("All limits met ($limitText, private working set).")
 }
 [void]$md.AppendLine('')
 foreach ($r in $results) {
@@ -448,4 +499,8 @@ foreach ($r in $results) {
 }
 $md.ToString() | Set-Content -Encoding UTF8 (Join-Path $OutDir 'results.md')
 Log 'done'
+if ($failures.Count -gt 0) {
+    Log "LIMITS EXCEEDED:`n$($failures -join "`n")"
+    exit 1
+}
 exit 0

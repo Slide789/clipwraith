@@ -1,17 +1,31 @@
 name: Memory benchmark
 
-# Measures RAM and idle CPU of the release build on Windows. Manual, or on
-# pushes to perf/* branches. Results: job summary and the "memory-results"
-# artifact.
+# Measures RAM and idle CPU of the release build on Windows and fails when a
+# scenario uses more memory than its limit (see scripts/perf). Runs on pull
+# requests that touch the app, on pushes to perf/* branches and manually.
+# Results: job summary and the "memory-results" artifact.
 
 on:
   workflow_dispatch:
     inputs:
       runs:
         description: 'Runs to do (A popup, B settings, C history, D restart)'
-        default: 'ABCD'
+        default: 'ABCDE'
   push:
     branches: ['perf/**']
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'crates/**'
+      - 'scripts/perf/**'
+      - 'Cargo.lock'
+      - 'package-lock.json'
+      - '.github/workflows/memory.yml'
+
+concurrency:
+  group: memory-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -38,10 +52,12 @@ jobs:
       - name: Measure
         shell: powershell
         env:
-          RUNS: ${{ inputs.runs || 'ABCD' }}
+          RUNS: ${{ inputs.runs || 'ABCDE' }}
         run: |
           & .\scripts\perf\measure-memory.ps1 -Exe "$pwd\target\release\clipwraith.exe" -OutDir "$pwd\memory-results" -Runs "$env:RUNS"
+          $code = $LASTEXITCODE
           Get-Content memory-results\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          exit $code
       - uses: actions/upload-artifact@v6
         if: always()
         with:
