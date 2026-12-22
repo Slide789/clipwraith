@@ -65,4 +65,8 @@ pub fn unprotect(data: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     Ok(zeroize::Zeroizing::new(data.to_vec()))
 }
 
+pub fn autostart_entry_missing(_name: &str) -> bool {
+    false
+}
+
 pub fn set_webview_low_memory(_win: &tauri::WebviewWindow, _low: bool) {}
