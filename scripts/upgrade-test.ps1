@@ -23,6 +23,13 @@ function Shot($name) {
   $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
   $bmp.Save("$pwd\result\$name.png")
 }
+function Set-Clip($v) {
+  for ($i = 0; $i -lt 10; $i++) {
+    try { if ($v -is [string]) { [Windows.Forms.Clipboard]::SetText($v) } else { [Windows.Forms.Clipboard]::SetImage($v) }; return }
+    catch { Start-Sleep -Milliseconds 200 }
+  }
+  throw 'clipboard busy'
+}
 function Rows { python -I -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*), coalesce(sum(png is not null),0) from entries').fetchone())" "$data\history.db" }
 function Install($dir) {
   if ($Mode -eq 'msi') { $m = (Get-ChildItem $dir -Recurse -Filter *.msi)[0].FullName; Exec msiexec.exe "/i `"$m`" /qn /norestart" }
@@ -37,9 +44,9 @@ New-Item -ItemType Directory -Force (Split-Path $cfg) | Out-Null
 if (-not (Test-Path $run)) { New-Item -Force $run | Out-Null }
 Set-ItemProperty $run -Name Clipwraith -Value "$exe "
 Start-Process $exe; Start-Sleep 15
-foreach ($t in 'Upgrade Alpha','Upgrade Beta','Upgrade Gamma') { [Windows.Forms.Clipboard]::SetText($t); Start-Sleep 1 }
+foreach ($t in 'Upgrade Alpha','Upgrade Beta','Upgrade Gamma') { Set-Clip ($t); Start-Sleep 1 }
 $bmp = New-Object Drawing.Bitmap 320, 200; [Drawing.Graphics]::FromImage($bmp).Clear([Drawing.Color]::OrangeRed)
-[Windows.Forms.Clipboard]::SetImage($bmp); Start-Sleep 3
+Set-Clip ($bmp); Start-Sleep 3
 Stop-App
 $before = Rows; Write-Host "rows before (all, images): $before"
 $keyBefore = (Get-FileHash "$data\history.key").Hash
@@ -60,7 +67,7 @@ Start-Process $exe -RedirectStandardError result\stderr.txt; Start-Sleep 15
 Start-Process $exe; Start-Sleep 5   # second start opens the popup
 Shot popup
 Check 'app still running' ([bool](Get-Process clipwraith -EA SilentlyContinue))
-[Windows.Forms.Clipboard]::SetText('Upgrade Delta'); Start-Sleep 3
+Set-Clip ('Upgrade Delta'); Start-Sleep 3
 Stop-App
 $after = Rows; Write-Host "rows after: $after"
 Check 'history kept and new entry added' ($after -eq '(5, 1)')
