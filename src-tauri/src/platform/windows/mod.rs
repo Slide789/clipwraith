@@ -1,5 +1,6 @@
 //! Windows implementation (windows-rs).
 
+mod autostart;
 mod clipboard;
 mod dpapi;
 mod focus;
@@ -7,6 +8,7 @@ mod history;
 mod toast;
 mod webview;
 
+pub use autostart::autostart_entry_missing;
 pub use clipboard::{
     ClipContent, clear_clipboard_if, start_clipboard_listener, write_clipboard_files, write_clipboard_image,
     write_clipboard_text,

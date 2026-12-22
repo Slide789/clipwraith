@@ -18,9 +18,6 @@ after a while, without ever blocking normal copy and paste.
   <img src="docs/screenshots/secret-reveal.png" width="380" alt="Holding Space reveals the masked secret">
 </p>
 
-> **Status: pre-release (all four milestones implemented).** Feedback from
-> real Windows use is still being collected.
-
 ## Features
 
 - **History** of text, links, images and files, watched through
@@ -47,7 +44,7 @@ after a while, without ever blocking normal copy and paste.
 - **Link cleaning**: tracking parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed on copy
 - Excluded apps, incognito mode, autostart, retention (1–90 days or forever), size limits
 - Settings window: Allgemein, Hotkeys, Secrets, Ausgeschlossene Apps, Speicher, Über
-- **Light on memory**: about 50 MB while idle in the tray, a few MB with the
+- **Light on memory**: about 30 MB while idle in the tray, a few MB with the
   optional memory saver (Sparmodus). Images are kept in memory only as small
   previews; the full image is read from the encrypted database when pasted.
   A [benchmark](.github/workflows/memory.yml) checks this on every change.
@@ -60,6 +57,10 @@ after a while, without ever blocking normal copy and paste.
 
 Download the MSI or the setup `.exe` (NSIS, installs per user without admin
 rights) from the [releases](https://github.com/Slide789/clipwraith/releases).
+The installers are not code-signed yet, so Windows SmartScreen may warn about an
+unknown publisher; choose *More info › Run anyway*. To update, install the new
+version over the old one; history and settings are kept.
+
 Development builds of every commit are attached to each successful
 [CI run](https://github.com/Slide789/clipwraith/actions/workflows/ci.yml) as the
 artifact `clipwraith-windows-<commit>`.

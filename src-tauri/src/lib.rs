@@ -58,6 +58,8 @@ pub fn run() {
                 let state = handle.state::<AppState>();
                 let config = state.settings().history_config();
                 state.history().set_config(config);
+                let autostart_wanted = state.settings().autostart;
+                autostart::restore_after_update(&handle, autostart_wanted);
                 // The registry entry is the truth for autostart.
                 state.settings().autostart = autostart::is_enabled(&handle);
             }

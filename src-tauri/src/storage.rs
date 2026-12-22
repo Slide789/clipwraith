@@ -3,6 +3,7 @@
 //! `%LOCALAPPDATA%\io.github.slide789.clipwraith`.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use clipwraith_core::crypto::{KEY_LEN, generate_key};
@@ -21,15 +22,19 @@ pub fn data_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn load_or_create_key(path: &Path) -> Result<(Zeroizing<[u8; KEY_LEN]>, bool), String> {
-    if let Ok(blob) = fs::read(path) {
-        match platform::unprotect(&blob) {
+    match fs::read(path) {
+        Ok(blob) => match platform::unprotect(&blob) {
             Ok(plain) if plain.len() == KEY_LEN => {
                 let mut key = Zeroizing::new([0u8; KEY_LEN]);
                 key.copy_from_slice(&plain);
                 return Ok((key, false));
             }
             _ => eprintln!("history key cannot be unlocked for this Windows user; creating a new one"),
-        }
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        // The key exists but cannot be read right now (locked by another
+        // program, for example). Replacing it would lose the whole history.
+        Err(e) => return Err(e.to_string()),
     }
     let key = generate_key()?;
     let blob = platform::protect(&*key)?;

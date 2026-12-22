@@ -5,8 +5,7 @@ security reports are very welcome.
 
 ## Supported versions
 
-Clipwraith is pre-1.0. Only the latest build from the default branch receives
-fixes.
+Only the latest release receives fixes.
 
 ## Reporting a vulnerability
 
