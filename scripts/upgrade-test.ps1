@@ -34,6 +34,7 @@ $exe = Find-Exe; Write-Host "old: $exe $((Get-Item $exe).VersionInfo.ProductVers
 New-Item -ItemType Directory -Force (Split-Path $cfg) | Out-Null
 '{"autostart":true,"popupPosition":"center","retentionDays":30,"maxEntries":321,"excludedApps":["KeePassXC.exe"],"secretTimeout":"5m"}' | Set-Content -Encoding ASCII $cfg
 # What the settings switch writes.
+if (-not (Test-Path $run)) { New-Item -Force $run | Out-Null }
 Set-ItemProperty $run -Name Clipwraith -Value "$exe "
 Start-Process $exe; Start-Sleep 15
 foreach ($t in 'Upgrade Alpha','Upgrade Beta','Upgrade Gamma') { [Windows.Forms.Clipboard]::SetText($t); Start-Sleep 1 }
