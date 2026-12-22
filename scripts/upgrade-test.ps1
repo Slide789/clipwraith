@@ -55,7 +55,7 @@ Check 'old version stored 3 texts + 1 image' ($before -eq '(4, 1)')
 if ($Mode -eq 'nsis-uninstall-first') {
   # Default choice of the setup wizard: run the old uninstaller, keep app data.
   $dir = Split-Path $exe
-  Exec "$dir\uninstall.exe" "/P _?=$dir"
+  Exec "$dir\uninstall.exe" "/S _?=$dir"
   Write-Host "Run entry after uninstall: $((Get-ItemProperty $run).Clipwraith)"
 }
 Install new
