@@ -1,0 +1,43 @@
+name: Upgrade test
+on:
+  push:
+    branches: [test/upgrade-1.0.0]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx tauri build --ci
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installers
+          path: |
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+  upgrade:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [nsis-uninstall-first, nsis-over, msi]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { name: installers, path: new }
+      - shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release download v0.2.1 -D old -R Slide789/clipwraith
+      - shell: powershell
+        run: .\scripts\upgrade-test.ps1 -Mode ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: 'result-${{ matrix.mode }}', path: result/ }
